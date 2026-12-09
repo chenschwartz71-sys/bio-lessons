@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>לימודים</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="login" class="view" hidden>
+  <form id="loginForm" class="card" autocomplete="on" novalidate>
+    <h1>כניסה</h1>
+    <p class="muted">האתר פתוח רק לבעל החשבון.</p>
+    <label for="email">אימייל</label>
+    <input id="email" name="email" type="email" autocomplete="username" dir="ltr" required>
+    <label for="password">סיסמה</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" dir="ltr" required>
+    <button id="loginBtn" class="primary" type="submit">כניסה</button>
+    <p id="loginMsg" class="msg" role="alert" hidden></p>
+  </form>
+</div>
+
+<div id="app" class="view" hidden>
+  <header id="bar" class="bar">
+    <button id="homeBtn" class="bbtn" type="button">כל השיעורים</button>
+    <span id="status" class="status" role="status" aria-live="polite"><i class="dot"></i><span id="statusText">…</span></span>
+    <button id="updBtn" class="bbtn" type="button"><span class="wide">עדכון שיעורים</span><span class="narrow">עדכון</span></button>
+    <button id="outBtn" class="bbtn" type="button">יציאה</button>
+  </header>
+  <div id="news" class="news" role="status" hidden>
+    <span id="newsText"></span>
+    <button id="newsReload" class="bbtn" type="button">לטעון מחדש</button>
+    <button id="newsClose" class="bbtn x" type="button" aria-label="לסגור">✕</button>
+  </div>
+  <main id="stage" class="stage">
+    <div id="stageMsg" class="stagemsg" hidden></div>
+  </main>
+  <section id="upload" class="uploadview" hidden>
+    <div class="card big">
+      <h1>עדכון שיעורים</h1>
+      <p>בוחרים את כל הקבצים של תיקיית המסירה: <span dir="ltr">index.html</span> והקבצים שמתחילים ב-01_ עד 17_. כל קובץ מחליף את הגרסה שבענן. העבודה שלך (תשובות, הערות, ציור) לא נפגעת.</p>
+      <input id="files" type="file" multiple accept=".html,text/html">
+      <div class="row">
+        <button id="upGo" class="primary" type="button" disabled>להעלות</button>
+        <button id="upBack" class="bbtn" type="button">חזרה לשיעורים</button>
+      </div>
+      <p id="upSum" class="msg" hidden></p>
+      <ol id="upList" class="uplist"></ol>
+    </div>
+  </section>
+</div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
