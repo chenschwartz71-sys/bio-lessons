@@ -1,7 +1,7 @@
 /* Service worker: keeps the shell's own five files so the site opens with no network.
    Network first (a new version arrives as soon as there is a connection), the cached copy when offline.
    It never touches requests to Supabase and never stores lesson files (app.js keeps those, only after sign-in). */
-var CACHE = 'site-shell-v1';
+var CACHE = 'site-shell-v2';
 var FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js'];
 
 self.addEventListener('install', function (e) {
