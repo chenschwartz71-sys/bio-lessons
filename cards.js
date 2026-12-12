@@ -1,6 +1,9 @@
 /* Flashcards with spaced repetition for the study shell (plain JS, no libraries, no build step).
    Data (made by another tool, uploaded to the same private bucket as the lessons):
      cards_index.json, cards_pNN.json, optional images cimg_*.webp|png|jpg
+   A card's picture: img = "cimg_….webp" (old form) or {f: file, alt, l: [{n, t, x, y}] numbered labels (x, y = 0..1 from the
+   top-left), h: hash of the file}. It is shown on the answer side only, loaded when the answer is shown, cached like the
+   card files (so it opens offline once seen) and fetched again when h changes.
    They are downloaded with the user's token (app.js api()), cached with the Cache API for offline use, and refreshed
    when online (a part file is downloaded again when its "v" in the index changes).
    Synced (app.js, through window.SITE_SYNC_KINDS):
@@ -326,13 +329,170 @@ function refresh(force) {
   return p;
 }
 function ready() { return !!(IDX && IDX.parts.some(function (p) { return PARTS[p.part]; })); }
-function imageUrl(name) {
-  if (!/^cimg_[A-Za-z0-9._-]+\.(webp|png|jpe?g)$/i.test(String(name))) return Promise.reject(new Error('bad image name'));
-  if (imgMem[name]) return Promise.resolve(imgMem[name]);
-  return cacheGet(name).then(function (hit) { return hit ? hit.blob() : null; }).then(function (b) {
-    if (b) return b;
-    return fetchObj(name, true).then(function (b2) { return cachePut(name, b2, b2.type || 'image/' + name.split('.').pop()).then(function () { return b2; }); });
-  }).then(function (b) { var u = URL.createObjectURL(b); imgMem[name] = u; return u; });
+var IMG_RX = /^cimg_[a-z0-9_]+\.(webp|png|jpe?g)$/;
+/* -> a blob: URL. h = the version the card asks for: a cached copy of another version is fetched again (an older copy is
+   still shown when the new one cannot be fetched, e.g. offline) */
+function imageUrl(name, h) {
+  if (!IMG_RX.test(String(name))) return Promise.reject(new Error('bad image name'));
+  h = h ? String(h) : '';
+  if (imgMem[name] && (!h || imgMem[name].h === h)) return Promise.resolve(imgMem[name].u);
+  var my = gen;
+  return cacheGet(name).then(function (hit) {
+    return hit ? hit.blob().then(function (b) { return { b: b, h: hit.headers.get('X-IV') || '' }; }) : null;
+  }).then(function (got) {
+    if (got && (!h || got.h === h)) return got;
+    return fetchObj(name, true).then(function (b2) {
+      var t = /^image\//.test(b2.type) ? b2.type : 'image/' + name.split('.').pop().replace('jpg', 'jpeg');
+      return cachePut(name, b2, t, h || null).then(function () { return { b: b2, h: h }; });
+    }, function (e) { if (got) return got; throw e; });
+  }).then(function (got) {
+    if (my !== gen) throw new Error('signed out');
+    if (imgMem[name]) { try { URL.revokeObjectURL(imgMem[name].u); } catch (e) {} }
+    var u = URL.createObjectURL(got.b); imgMem[name] = { u: u, h: got.h }; return u;
+  });
+}
+
+/* ---------------- card pictures (answer side) ----------------
+   Everything from the data is checked: file name by IMG_RX, label numbers 1..99, positions clamped to 0..1, text as text
+   nodes only. The dots are drawn over the picture as elements (aria-hidden, they never take a tap: the picture button
+   looks which dot is nearest); the legend under it carries the meaning. A tap on a legend row or near a dot marks both. */
+function imgData(c) {
+  var v = c && c.img;
+  if (typeof v === 'string') return IMG_RX.test(v) ? { f: v, alt: '', l: [], h: '' } : null;
+  if (!isObj(v) || !IMG_RX.test(String(v.f))) return null;
+  var seen = {}, l = [];
+  (Array.isArray(v.l) ? v.l : []).forEach(function (x) {
+    if (!isObj(x)) return;
+    var n = Math.floor(+x.n), X = +x.x, Y = +x.y, t = typeof x.t === 'string' ? x.t.trim() : '';
+    if (!(n >= 1 && n <= 99) || seen[n] || !t || !isFinite(X) || !isFinite(Y)) return;
+    seen[n] = 1; l.push({ n: n, t: t.slice(0, 200), x: Math.min(1, Math.max(0, X)), y: Math.min(1, Math.max(0, Y)) });
+  });
+  l.sort(function (a, b) { return a.n - b.n; });
+  return { f: v.f, alt: typeof v.alt === 'string' ? v.alt.slice(0, 600) : '', l: l.slice(0, 30),
+    h: typeof v.h === 'string' && /^[A-Za-z0-9]{1,40}$/.test(v.h) ? v.h : '' };
+}
+/* Latin names and formulas (DNA → mRNA, CO₂, NAD⁺) inside Hebrew text: an isolated left-to-right span, like card text */
+var LTR_RX = /[A-Za-z½][A-Za-z0-9½₀-₉⁰-⁹⁺⁻]*(?: ?[—→=+\/] ?[A-Za-z0-9½][A-Za-z0-9½₀-₉⁰-⁹⁺⁻]*)*/g;
+function ltrInto(t, dst) {
+  var last = 0, m; LTR_RX.lastIndex = 0;
+  while ((m = LTR_RX.exec(t))) {
+    if (m.index > last) dst.appendChild(doc.createTextNode(t.slice(last, m.index)));
+    var s = el('span', 'cltr', m[0]); s.dir = 'ltr'; dst.appendChild(s);
+    last = m.index + m[0].length;
+  }
+  if (last < t.length) dst.appendChild(doc.createTextNode(t.slice(last)));
+  return dst;
+}
+var PIC = null;                                 /* the picture of the card on screen: {d, url, hl, parts, opener, big, state} */
+function picEl(d) {
+  var pic = el('div', 'cpic'), img = el('img');
+  img.alt = d.alt; img.draggable = false; img.decoding = 'async';
+  pic.appendChild(img);
+  d.l.forEach(function (x) {
+    var dot = el('span', 'cdot', String(x.n)); dot.setAttribute('aria-hidden', 'true'); dot.dataset.n = x.n;
+    dot.style.left = 'clamp(13px, ' + (100 * x.x).toFixed(2) + '%, calc(100% - 13px))';
+    dot.style.top = 'clamp(13px, ' + (100 * x.y).toFixed(2) + '%, calc(100% - 13px))';
+    pic.appendChild(dot);
+  });
+  return { pic: pic, img: img };
+}
+function legendEl(d) {
+  var ol = el('ol', 'cleg');
+  d.l.forEach(function (x) {
+    var li = el('li'), b = btn('clegb', null, function (e) { e.stopPropagation(); pick(x.n, false); });
+    b.dataset.n = x.n; b.setAttribute('aria-pressed', 'false');
+    b.appendChild(el('span', 'cln', String(x.n)));
+    b.appendChild(ltrInto(x.t, el('span', 'clt')));
+    li.appendChild(b); ol.appendChild(li);
+  });
+  return ol;
+}
+function markHL() {
+  if (!PIC) return;
+  PIC.parts.forEach(function (box) {
+    [].forEach.call(box.querySelectorAll('.cdot'), function (e) { var on = +e.dataset.n === PIC.hl; e.classList.toggle('on', on); e.classList.toggle('dim', !!PIC.hl && !on); });
+    [].forEach.call(box.querySelectorAll('.clegb'), function (e) { var on = +e.dataset.n === PIC.hl; e.classList.toggle('on', on); e.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  });
+}
+function pick(n, fromDot) {
+  if (!PIC) return;
+  PIC.hl = PIC.hl === n ? 0 : n; markHL();
+  if (fromDot && PIC.hl) {                      /* the row that belongs to the dot comes into view */
+    var box = PIC.big || PIC.parts[0], row = box && box.querySelector('.clegb[data-n="' + n + '"]');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+}
+/* a tap on the picture: near a dot (24px) marks it, anywhere else opens the large view (inline picture only) */
+function dotAt(box, e) {
+  if (!e || e.detail === 0) return 0;
+  var best = 0, bd = 1e9;
+  [].forEach.call(box.querySelectorAll('.cdot'), function (dot) {
+    var r = dot.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2), dd = Math.sqrt(dx * dx + dy * dy);
+    if (dd < bd) { bd = dd; best = +dot.dataset.n; }
+  });
+  return bd <= 24 ? best : 0;
+}
+function figureEl(d) {                          /* the inline picture block; loaded later by loadPic() */
+  var fig = el('div', 'cimg'); fig.id = 'cImg';
+  var open = btn('cpicb', null, function (e) {
+    e.stopPropagation();
+    if (!PIC || PIC.state !== 'ok') return;
+    var n = dotAt(fig, e); if (n) { pick(n, true); return; }
+    openBig();
+  });
+  open.id = 'cPicBtn'; open.setAttribute('aria-label', 'להגדיל את התמונה' + (d.alt ? ': ' + d.alt : ''));
+  var p = picEl(d), msg = el('span', 'cimsg', 'טוען תמונה…'); msg.setAttribute('aria-live', 'polite');
+  p.pic.appendChild(msg);
+  open.appendChild(p.pic); fig.appendChild(open);
+  if (d.l.length) fig.appendChild(legendEl(d));
+  PIC = { d: d, url: null, hl: 0, parts: [fig], opener: open, big: null, state: 'idle', img: p.img, fig: fig, msg: msg };
+  return fig;
+}
+function loadPic() {
+  var P = PIC; if (!P || P.state !== 'idle') return;
+  P.state = 'loading'; P.fig.classList.add('loading');
+  function fail() {
+    if (PIC !== P) return;
+    P.state = 'fail'; P.fig.classList.remove('loading'); P.fig.classList.add('fail');
+    P.msg.textContent = 'התמונה לא נטענה'; P.opener.disabled = true; P.opener.removeAttribute('aria-label');
+  }
+  imageUrl(P.d.f, P.d.h).then(function (u) {
+    if (PIC !== P) return;
+    P.img.onload = function () { if (PIC !== P) return; P.url = u; P.state = 'ok'; P.fig.classList.remove('loading'); P.fig.classList.add('ok'); P.msg.textContent = ''; };
+    P.img.onerror = fail;
+    P.img.src = u;
+  }, fail);
+}
+function trapKeys(e) {
+  if (e.key !== 'Tab' || !PIC || !PIC.big) return;
+  var f = [].filter.call(PIC.big.querySelectorAll('button'), function (b) { return !b.disabled && b.offsetWidth; });
+  if (!f.length) return;
+  var i = f.indexOf(doc.activeElement);
+  if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+  else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+}
+function openBig() {
+  if (!PIC || PIC.state !== 'ok' || PIC.big || !root) return;
+  var d = PIC.d, ov = el('div', 'cbig'); ov.id = 'cBig';
+  ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'התמונה בגדול');
+  var bar = el('div', 'cbigbar'), x = btn('cbigx', 'סגירה', function () { closeBig(); });
+  x.id = 'cBigClose'; x.setAttribute('aria-label', 'לסגור את התמונה הגדולה'); bar.appendChild(x); ov.appendChild(bar);
+  var inner = el('div', 'cbigin'), p = picEl(d), pb = el('div', 'cbigpic');
+  p.img.src = PIC.url; pb.appendChild(p.pic); inner.appendChild(pb);
+  pb.addEventListener('click', function (e) { var n = dotAt(pb, e); if (n) pick(n, true); });
+  if (d.l.length) inner.appendChild(legendEl(d));
+  ov.appendChild(inner);
+  ov.addEventListener('keydown', trapKeys);
+  ov.addEventListener('click', function (e) { e.stopPropagation(); });
+  root.appendChild(ov);
+  PIC.big = ov; PIC.parts.push(ov); markHL();
+  try { x.focus({ preventScroll: true }); } catch (e) { x.focus(); }
+}
+function closeBig(noFocus) {
+  if (!PIC || !PIC.big) return;
+  var ov = PIC.big; PIC.big = null; PIC.parts = PIC.parts.filter(function (b) { return b !== ov; });
+  if (ov.parentNode) ov.parentNode.removeChild(ov);
+  if (!noFocus && PIC.opener) { try { PIC.opener.focus({ preventScroll: true }); } catch (e) { PIC.opener.focus(); } }
 }
 
 /* ---------------- decks ---------------- */
@@ -395,6 +555,7 @@ var root = null, V = { name: 'none' }, S = null, viewSeq = 0, flash = '', setOpe
 /* build a screen; a redraw that would show the same thing keeps the old nodes and the scroll place (R-009) */
 function page(name, extra, build, redraw) {
   var w = el('div', 'cwrap');
+  closeBig(true); PIC = null;                   /* a new screen: the old picture and its large view are gone */
   build(w);
   var old = root.firstChild;
   V = { name: name }; if (extra) Object.keys(extra).forEach(function (k) { V[k] = extra[k]; });
@@ -546,7 +707,8 @@ function renderPart(part, redraw) {
     if (!k.total) {
       note(w, 'בחלק הזה יש רק כרטיסיות הרחבה, והן מוסתרות כי בחרת «רק כרטיסיות חובה».');
     } else {
-      note(w, 'בחלק הזה ' + partLine(k) + '.', 'clead').id = 'cPartSum';
+      var withImg = refs(part).filter(function (r) { return imgData(r.c); }).length;
+      note(w, 'בחלק הזה ' + partLine(k) + '.' + (withImg ? (withImg === 1 ? ' אחת מהן עם תמונה.' : ' מהן ' + fmt(withImg) + ' עם תמונה.') : ''), 'clead').id = 'cPartSum';
       var hasResume = resumeBox(w, part);
       var waiting = k.due + k.fresh;
       var b1 = choice('cmode ' + (hasResume ? 'big2' : 'main'), 'לתרגל את החלק',
@@ -690,7 +852,7 @@ function section(w, cls, title, body) {
 }
 function hintsLeft() { return (+lsGet(HINTK) || 0) < HINT_TIMES; }
 function renderCard(msg) {
-  var cur = S.queue[S.i], c = cur.c, seq = ++viewSeq;
+  var cur = S.queue[S.i], c = cur.c; ++viewSeq;
   var w = page('session', null, function (w) {
     w.classList.add('csess');
     var top = el('div', 'ctop');
@@ -717,13 +879,11 @@ function renderCard(msg) {
     card.appendChild(flip);
     var back = el('div', 'cbackside'); back.id = 'cBack'; back.hidden = true;
     back.appendChild(answerEl(c));
+    var pd = imgData(c);
+    if (pd) back.appendChild(figureEl(pd));     /* under the answer, above «הסבר»; never on the question side */
     section(back, 'cx-x', 'הסבר', c.x);
     section(back, 'cx-e', 'דוגמה', c.e);
     section(back, 'cx-n', 'הערה', c.n);
-    if (c.img) {
-      var fig = el('div', 'cimg'); fig.hidden = true; var im = el('img'); im.alt = ''; fig.appendChild(im); back.appendChild(fig);
-      imageUrl(c.img).then(function (u) { if (seq !== viewSeq) return; im.src = u; fig.hidden = false; }, function () {});
-    }
     var seg = +c.seg > 0 ? Math.floor(+c.seg) : 0;
     var link = el('a', 'clesson', seg ? 'לקרוא על זה בשיעור (מקטע ' + seg + ')' : 'לקרוא על זה בשיעור');
     link.id = 'cLesson'; link.href = '#/p' + cur.p + (seg ? '/s' + seg : '');
@@ -769,6 +929,7 @@ function doFlip(pointer) {
   var f = doc.getElementById('cFlip'), b = doc.getElementById('cBack'), g = doc.getElementById('cGrades');
   if (f) f.hidden = true; if (b) b.hidden = false; if (g) g.hidden = false;
   fitEq(b);
+  loadPic();                                    /* the picture is fetched only now */
   var a = doc.getElementById('cAns');
   if (a) { try { a.focus({ preventScroll: true }); } catch (e) {} if (a.scrollIntoView) a.scrollIntoView({ block: 'nearest' }); }
 }
@@ -874,6 +1035,10 @@ function renderEnd(done) {
 
 /* keyboard: space/enter flips, 1/2/3 answer; a focused button or link does its own job (R-010) */
 doc.addEventListener('keydown', function (e) {
+  if (PIC && PIC.big) {                         /* the large picture: Escape closes it; nothing else answers the card */
+    if (e.key === 'Escape' || e.key === 'Esc') { e.preventDefault(); closeBig(); }
+    return;
+  }
   if (!root || root.hidden || V.name !== 'session' || !S || e.altKey || e.ctrlKey || e.metaKey) return;
   var t = e.target, tag = t && t.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
@@ -957,12 +1122,12 @@ function show(arg) {                           /* route #/cards, #/cards/parts o
   });
   if (ctx && ctx.sync) Promise.resolve(ctx.sync()).then(function () { draw(true); }, function () {});   /* news from the other device */
 }
-function leave() { S = null; V = { name: 'none' }; viewSeq++; }
+function leave() { closeBig(true); PIC = null; S = null; V = { name: 'none' }; viewSeq++; }
 function dropped(names) {                      /* files replaced through the upload page */
   var mine = names.filter(function (n) { return n === INDEX || /^cards_p\d\d\.json$/.test(n) || /^cimg_/.test(n); });
   if (!mine.length) return Promise.resolve();
   mine.forEach(function (n) {
-    if (imgMem[n]) { try { URL.revokeObjectURL(imgMem[n]); } catch (e) {} delete imgMem[n]; }
+    if (imgMem[n]) { try { URL.revokeObjectURL(imgMem[n].u); } catch (e) {} delete imgMem[n]; }
     var m = /^cards_p(\d\d)\.json$/.exec(n); if (m) delete PARTS[m[1]];
   });
   absent = false; lastTry = 0;
@@ -970,7 +1135,7 @@ function dropped(names) {                      /* files replaced through the upl
 }
 function reset() {                             /* sign-out: forget what is in memory (app.js deletes the cache) */
   gen++;
-  Object.keys(imgMem).forEach(function (n) { try { URL.revokeObjectURL(imgMem[n]); } catch (e) {} });
+  Object.keys(imgMem).forEach(function (n) { try { URL.revokeObjectURL(imgMem[n].u); } catch (e) {} });
   IDX = null; PARTS = {}; absent = false; loaded = null; lastTry = 0; refreshing = null; imgMem = {}; S = null; entryOn = false; renderEntry();
   forgetReturn(); returning = null;
 }
@@ -1007,6 +1172,7 @@ window.SITE_CARDS = {
       if (!list.length) return false;
       S = newSession('preview', null, list); S.full = true; renderCard(); if (flip) doFlip(false); return true;
     },
+    pic: function () { return PIC ? { state: PIC.state, hl: PIC.hl, big: !!PIC.big, f: PIC.d.f } : null; },
     card: function (id) { var out = null; if (IDX) IDX.parts.forEach(function (p) { (PARTS[p.part] ? PARTS[p.part].cards : []).forEach(function (c) { if (c.id === id) out = c; }); }); return out; }
   }
 };

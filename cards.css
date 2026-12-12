@@ -118,8 +118,47 @@ font-size:19px;font-weight:bold;color:#fff}
 .ccard .eq{unicode-bidi:isolate;white-space:nowrap;display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:bottom;
 font-family:"Helvetica Neue",Arial,"Segoe UI",Roboto,sans-serif;font-size:1em;font-weight:inherit;overflow-wrap:normal}
 .ccard .eq.wrap{display:inline;white-space:normal;overflow:visible;max-width:none;overflow-wrap:anywhere}
+/* card picture (answer side): a square box that holds its place while loading, numbered dots over the picture,
+   a legend under it; the dots look the same in both themes (they sit on the picture) */
 .cimg{margin-top:14px}
-.cimg img{display:block;max-width:100%;height:auto;border-radius:12px;background:#fff}
+#cards .cpicb{display:block;width:100%;padding:0;margin:0;border:1.5px solid var(--line);border-radius:14px;background:var(--chip);
+overflow:hidden;cursor:zoom-in;color:var(--ink)}
+#cards .cpicb:disabled{cursor:default}
+.cpic{position:relative;width:100%;height:0;padding-bottom:100%;overflow:hidden}
+.cpic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;opacity:0;transition:opacity .15s;
+-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.cimg.ok .cpic img,.cbig .cpic img{opacity:1}
+.cdot{position:absolute;z-index:1;transform:translate(-50%,-50%);width:26px;height:26px;box-sizing:border-box;border-radius:50%;
+display:flex;align-items:center;justify-content:center;background:#fff;border:2px solid #14181d;color:#14181d;font:bold 16px/1 "Helvetica Neue",Arial,sans-serif;
+box-shadow:0 1px 4px rgba(0,0,0,.45);pointer-events:none;transition:transform .15s,opacity .15s,background .15s}
+.cimg:not(.ok) .cdot{display:none}
+.cdot.on{background:#ffd43b;transform:translate(-50%,-50%) scale(1.3);box-shadow:0 0 0 4px rgba(20,24,29,.75),0 2px 8px rgba(0,0,0,.5);z-index:2}
+.cdot.dim{opacity:.55}
+.cimsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;font-size:17px;color:var(--muted);text-align:center}
+.cimg.ok .cimsg{display:none}
+.cimg.fail .cpic{height:auto;padding-bottom:0;min-height:72px}
+.cimg.fail .cpic img{display:none}
+.cimg.fail .cimsg{color:var(--bad);font-weight:bold}
+.cimg.fail .cleg{display:none}
+.cleg{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.cleg li{margin:0;padding:0}
+#cards .clegb{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;padding:6px 12px;text-align:start;border:1.5px solid var(--line);
+border-radius:12px;background:var(--card);color:var(--ink);font-size:17px;line-height:1.4;overflow-wrap:anywhere;scroll-margin:70px 0 230px}
+#cards .clegb.on{border:2px solid var(--accent);background:var(--news);font-weight:bold}
+.cln{flex:0 0 auto;width:30px;height:30px;box-sizing:border-box;border-radius:50%;display:flex;align-items:center;justify-content:center;
+background:#fff;border:2.5px solid #14181d;color:#14181d;font:bold 16px/1 "Helvetica Neue",Arial,sans-serif}
+.clegb.on .cln{background:#ffd43b}
+.clt{flex:1 1 auto;min-width:0}
+.cltr{unicode-bidi:isolate;font-family:"Helvetica Neue",Arial,"Segoe UI",Roboto,sans-serif}
+/* the large view */
+.cbig{position:fixed;inset:0;z-index:1000;background:var(--bg);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+padding:0 0 calc(24px + env(safe-area-inset-bottom))}
+.cbigbar{position:sticky;top:0;z-index:3;display:flex;justify-content:flex-end;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;background:var(--bg)}
+#cards .cbigx{min-height:48px;min-width:96px;padding:6px 18px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);
+color:var(--ink);font-size:17px;font-weight:bold}
+.cbigin{max-width:min(1100px,100%);margin:0 auto;padding:0 12px}
+.cbigpic{width:min(100%,calc(100vh - 140px));min-width:min(100%,320px);margin:0 auto;border-radius:12px;overflow:hidden;border:1.5px solid var(--line)}
+.cbig .cleg{max-width:680px;margin:14px auto 0}
 .clesson{display:inline-flex;align-items:center;min-height:48px;margin-top:10px;color:var(--accent);font-size:17px}
 .cgrades{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px;position:sticky;bottom:0;
 padding:8px 0 calc(6px + env(safe-area-inset-bottom));background:var(--bg)}
