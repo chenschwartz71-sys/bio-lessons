@@ -1,11 +1,11 @@
 /* Service worker: keeps the shell's own five files so the site opens with no network.
    Network first (a new version arrives as soon as there is a connection), the cached copy when offline.
    It never touches requests to Supabase and never stores lesson files (app.js keeps those, only after sign-in). */
-var CACHE = 'site-shell-v3';
-var FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+var CACHE = 'site-shell-v6';
+var FILES = ['./', 'index.html', 'app.js', 'app.css', 'cards.js', 'cards.css', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
+  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); }));   /* not from the HTTP cache (R-007) */ }).then(function () { return self.skipWaiting(); }));
 });
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (ks) {

@@ -65,3 +65,12 @@ input[type=email],input[type=password]{font-size:18px;padding:13px 14px;border-r
 .row .bbtn{min-height:56px}
 .msg{border-radius:14px;padding:12px 16px}
 @media (max-width:560px){.bbtn{padding:6px 12px;font-size:14px;min-height:40px}}
+
+/* 13.12.2026: the bar's buttons 48px high and 8px apart on every width (C-007); «חזרה לכרטיסייה» after a lesson link (C-006) */
+:root{--barh:60px}
+.bar{gap:8px}
+.bbtn{min-height:48px}
+.status{font-size:15px}
+.bback{border-color:var(--accent);color:var(--accent);font-weight:bold}
+@media (max-width:560px){.bar{gap:8px;padding:6px 8px}.bbtn{min-height:48px;padding:6px 10px;font-size:15px}.status{font-size:15px}
+.bar .bback:not([hidden])~.status #statusText{display:none}}

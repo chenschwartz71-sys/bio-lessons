@@ -17,6 +17,7 @@
 <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15181c" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="cards.css">
 </head>
 <body>
 <div id="login" class="view" hidden>
@@ -35,6 +36,7 @@
 <div id="app" class="view" hidden>
   <header id="bar" class="bar">
     <button id="homeBtn" class="bbtn" type="button">כל השיעורים</button>
+    <button id="cardsBackBtn" class="bbtn bback" type="button" hidden>חזרה לכרטיסייה</button>
     <span id="status" class="status" role="status" aria-live="polite"><i class="dot"></i><span id="statusText">…</span></span>
     <button id="updBtn" class="bbtn" type="button"><span class="wide">עדכון שיעורים</span><span class="narrow">עדכון</span></button>
     <button id="outBtn" class="bbtn" type="button">יציאה</button>
@@ -44,6 +46,10 @@
     <button id="newsReload" class="bbtn" type="button">לטעון מחדש</button>
     <button id="newsClose" class="bbtn x" type="button" aria-label="לסגור">✕</button>
   </div>
+  <div id="cardsEntry" class="centry" hidden>
+    <button id="cardsEntryBtn" type="button"><span>כרטיסיות</span><span id="cardsEntryN" class="cn"></span></button>
+  </div>
+  <section id="cards" class="cardsview" hidden></section>
   <main id="stage" class="stage">
     <div id="stageMsg" class="stagemsg" hidden></div>
   </main>
@@ -51,7 +57,8 @@
     <div class="card big">
       <h1>עדכון שיעורים</h1>
       <p>בוחרים את כל הקבצים של תיקיית המסירה: <span dir="ltr">index.html</span> והקבצים שמתחילים ב-01_ עד 17_. כל קובץ מחליף את הגרסה שבענן. העבודה שלך (תשובות, הערות, ציור) לא נפגעת.</p>
-      <input id="files" type="file" multiple accept=".html,text/html">
+      <p class="muted">כרטיסיות: מעלים גם את הקובץ <bdi dir="ltr">cards_index.json</bdi>, את הקבצים שמתחילים ב-<bdi dir="ltr">cards_p</bdi> ואת התמונות שמתחילות ב-<bdi dir="ltr">cimg_</bdi>. מה שתרגלת נשמר.</p>
+      <input id="files" type="file" multiple accept=".html,text/html,.json,application/json,.webp,.png,.jpg,.jpeg,image/webp,image/png,image/jpeg">
       <div class="row">
         <button id="upGo" class="primary" type="button" disabled>להעלות</button>
         <button id="upBack" class="bbtn" type="button">חזרה לשיעורים</button>
@@ -62,6 +69,7 @@
   </section>
 </div>
 <script src="config.js"></script>
+<script src="cards.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

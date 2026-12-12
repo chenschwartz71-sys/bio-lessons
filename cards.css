@@ -1,0 +1,143 @@
+/* Flashcards (cards.js). Uses the shell's colour tokens from app.css, so light/dark follow the shell.
+   Every control is at least 48px high with at least 8px between controls; no text under 16px. */
+.centry{flex:0 0 auto;display:flex;justify-content:center;padding:8px 12px;background:var(--bg);border-bottom:1px solid var(--line)}
+.centry button{font:inherit;font-size:16px;font-weight:bold;min-height:48px;width:100%;max-width:680px;display:flex;align-items:center;
+justify-content:center;gap:10px;border:1.5px solid var(--accent);border-radius:999px;background:var(--card);color:var(--ink);cursor:pointer;padding:6px 18px}
+.centry button:focus-visible{outline:3px solid var(--news-b);outline-offset:2px}
+.centry .cn{font-weight:normal;font-size:16px;color:var(--muted)}
+
+.cardsview{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
+.cwrap{max-width:680px;margin:0 auto;padding:12px 16px calc(28px + env(safe-area-inset-bottom));font-size:18px;line-height:1.55}
+.cwrap h1{font-size:1.45em;margin:10px 0 12px;line-height:1.3}
+.cwrap h1:focus{outline:none}
+.cmsg{margin:8px 0 16px;color:var(--muted);font-size:17px}
+.clead{color:var(--ink);font-size:18px;margin:10px 0 20px}
+.cwarn{color:var(--bad);font-weight:bold}
+.cflash{margin:0 0 14px;padding:12px 14px;border-radius:14px;background:var(--news);border:1px solid var(--news-b);font-size:17px}
+.cerr{margin:0 0 12px;padding:12px 14px;border-radius:14px;border:1.5px solid var(--bad);color:var(--bad);background:var(--card);font-size:17px}
+
+/* buttons */
+#cards button,#cards a{font:inherit;cursor:pointer}
+#cards .bbtn{min-height:48px;font-size:16px;padding:6px 16px;border-radius:12px}
+#cards :focus-visible{outline:3px solid var(--news-b);outline-offset:2px}
+.cmode,.cpart,.cgrade,.cflip,.csegb,.cset{color:var(--ink)}
+.cmode{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:56px;margin:0 0 12px;
+border:1.5px solid var(--line);border-radius:16px;background:var(--card);font-size:18px;font-weight:bold;padding:10px 14px;text-align:center;overflow-wrap:anywhere}
+.cmode .ct{display:block}
+.cmode .cs,.cpart .cs,.cswitch .cs{display:block;font-size:16px;font-weight:normal;color:var(--muted);line-height:1.4}
+.cmode.main{background:var(--accent);border-color:var(--accent);color:#fff;min-height:64px;font-size:20px}
+.cmode.main .cs{color:inherit;opacity:.92}
+.cmode.big2{min-height:64px;font-size:20px;border-color:var(--accent);border-width:2px}
+:root[data-theme="dark"] .cmode.main{color:#11161b}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .cmode.main{color:#11161b}}
+.cmode.cdanger{border-color:var(--bad);color:var(--bad);font-size:17px;margin-top:20px}
+.cmode:hover,.cpart:hover,.cgrade:hover,.cset:hover{border-color:var(--accent)}
+.cmode.cdanger:hover{border-color:var(--bad)}
+.cmode.coff{background:var(--chip);border-color:var(--line);color:var(--muted);cursor:default}
+.cmode.coff:hover{border-color:var(--line)}
+.cchoices{margin-top:22px}
+.cchoices .cmode{align-items:flex-start;text-align:start}
+.csum{margin-top:6px}
+.cback{margin:0 0 4px}
+.clink{display:block;margin:18px auto 0;background:transparent!important;border-color:transparent!important;color:var(--accent)!important;
+text-decoration:underline;font-size:17px!important}
+
+/* intro */
+.cintro{margin:6px 0 24px;padding-inline-start:1.4em;font-size:19px;line-height:1.6}
+.cintro li{margin:0 0 12px}
+
+/* parts list */
+.cparts{display:flex;flex-direction:column;gap:10px}
+.cpart{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:56px;width:100%;text-align:start;
+border:1.5px solid var(--line);border-radius:16px;background:var(--card);padding:10px 14px;font-size:18px;font-weight:bold;overflow-wrap:anywhere}
+.cph{color:var(--ink)}
+
+/* settings */
+.csettings{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+.cset{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:48px;padding:8px 14px;border:1.5px solid var(--line);
+border-radius:14px;background:var(--card);font-size:17px;font-weight:bold}
+.carr{font-size:16px;color:var(--muted)}
+.csetbody{padding:6px 2px 0}
+.crow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:14px 0;font-weight:normal;font-size:17px}
+.clab{flex:1 1 180px}
+.clab .ct{display:block}
+.cseg{display:flex;gap:8px}
+.csegb{min-width:52px;min-height:48px;border:1.5px solid var(--line);border-radius:12px;background:var(--card);font-size:17px}
+.csegb.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:bold}
+:root[data-theme="dark"] .csegb.on{color:#11161b}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .csegb.on{color:#11161b}}
+.cswitch{cursor:pointer;min-height:48px;position:relative}
+.cswitch input{position:absolute;opacity:0;width:56px;height:48px;margin:0;inset-inline-end:0;top:50%;transform:translateY(-50%);cursor:pointer}
+.ctrack{position:relative;flex:0 0 auto;width:56px;height:32px;border-radius:999px;background:var(--chip);border:2px solid var(--muted);transition:background .15s}
+.ctrack::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:24px;height:24px;border-radius:50%;background:var(--muted);transition:inset-inline-start .15s}
+.cswitch input:checked+.ctrack{background:var(--accent);border-color:var(--accent)}
+.cswitch input:checked+.ctrack::after{inset-inline-start:26px;background:var(--card)}
+.cswitch input:focus-visible+.ctrack{outline:3px solid var(--news-b);outline-offset:2px}
+
+/* reset dialog */
+.cconfirm{display:flex;flex-direction:column;gap:12px;margin-top:20px}
+.cconfirm .cmode{margin:0}
+.cconfirm .cdanger{margin:0}
+
+/* session */
+.csess .ctop{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;margin:0 -16px 10px;padding:8px 16px;background:var(--bg)}
+.cprogw{flex:1 1 auto;min-width:0}
+.cprog{display:flex;align-items:center;gap:8px;font-size:17px;color:var(--ink)}
+.crep{font-size:16px;padding:0 10px;border-radius:999px;background:var(--chip);color:var(--ink)}
+.cbar{height:6px;margin-top:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.cbar i{display:block;height:100%;background:var(--accent);border-radius:999px}
+.cstop{flex:0 0 auto;font-weight:bold}
+.cundo{display:block;margin:0 0 12px;width:100%}
+.cundo-ph{height:48px;margin:0 0 12px}
+.ccard{background:var(--card);border:1.5px solid var(--line);border-radius:22px;padding:16px 18px 18px;box-shadow:0 10px 30px rgba(0,0,0,.06);
+cursor:pointer;overflow-wrap:anywhere;word-break:normal;max-width:100%;overflow:hidden}
+.cmeta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:16px;color:var(--muted);margin-bottom:10px}
+.cchip{font-size:16px;padding:0 10px;border-radius:999px;background:var(--chip);color:var(--ink)}
+.cq{font-size:1.15em;line-height:1.6;font-weight:bold}
+.cflip{display:block;width:100%;min-height:56px;margin-top:18px;border:2px solid var(--accent);border-radius:14px;background:var(--accent);
+font-size:19px;font-weight:bold;color:#fff}
+:root[data-theme="dark"] .cflip{color:#11161b}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .cflip{color:#11161b}}
+.cbackside{margin-top:16px;padding-top:14px;border-top:1.5px solid var(--line);cursor:default}
+.ca{font-size:1.12em;font-weight:normal;line-height:1.65}
+.ca:focus,#cards .ca:focus-visible{outline:none}   /* the focus is there for screen readers only (C-016) */
+.ca b,.cq b,.cxb b{font-weight:bold}
+.ca b{color:var(--accent)}
+.clist{margin:0;padding-inline-start:1.5em}
+.clist li{margin:0 0 .45em;padding-inline-start:.15em}
+.clist li:last-child{margin-bottom:0}
+.cord li::marker{font-weight:bold;color:var(--accent)}
+.ccmp li::marker{color:var(--accent)}
+.ckey{font-weight:bold}
+.ca .ckey{color:var(--ink)}
+.cx{margin-top:14px;font-size:17px}
+.cxt{font-size:16px;font-weight:bold;color:var(--muted);margin-bottom:2px}
+.cx-n .cxb{color:var(--muted)}
+/* formulas: kept on one line when they fit, the text font (′, subscripts, superscripts) (U-003).
+   A formula wider than the card gets .wrap from cards.js and breaks at its spaces, never cut (C-001). */
+.ccard .eq{unicode-bidi:isolate;white-space:nowrap;display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:bottom;
+font-family:"Helvetica Neue",Arial,"Segoe UI",Roboto,sans-serif;font-size:1em;font-weight:inherit;overflow-wrap:normal}
+.ccard .eq.wrap{display:inline;white-space:normal;overflow:visible;max-width:none;overflow-wrap:anywhere}
+.cimg{margin-top:14px}
+.cimg img{display:block;max-width:100%;height:auto;border-radius:12px;background:#fff}
+.clesson{display:inline-flex;align-items:center;min-height:48px;margin-top:10px;color:var(--accent);font-size:17px}
+.cgrades{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px;position:sticky;bottom:0;
+padding:8px 0 calc(6px + env(safe-area-inset-bottom));background:var(--bg)}
+.cgrade{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;min-height:60px;border-radius:16px;border:2px solid var(--line);
+background:var(--card);padding:6px 6px;line-height:1.3}
+.cgrade .gl{font-size:19px;font-weight:bold}
+.cgrade .gh{font-size:16px;font-weight:normal;color:var(--muted)}
+.cgrade.g-n{border-color:var(--bad)}.cgrade.g-n .gl{color:var(--bad)}
+.cgrade.g-p{border-color:var(--warn)}.cgrade.g-p .gl{color:var(--warn)}
+.cgrade.g-k{border-color:var(--ok)}.cgrade.g-k .gl{color:var(--ok)}
+@media (max-width:560px){
+  .cgrades.hints{grid-template-columns:1fr}
+  .cgrades.hints .cgrade{flex-direction:row;justify-content:space-between;gap:10px;min-height:52px;padding:6px 16px}
+}
+
+/* end */
+.ctally{list-style:none;margin:0 0 16px;padding:0;font-size:18px}
+.ctally li{padding:4px 0}
+.ctally .g-k b{color:var(--ok)}.ctally .g-p b{color:var(--warn)}.ctally .g-n b{color:var(--bad)}
+.cendbtns{margin-top:20px}
+@media (max-width:420px){.cwrap{padding-inline:12px}.csess .ctop{margin-inline:-12px;padding-inline:12px}}

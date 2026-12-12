@@ -41,9 +41,15 @@ function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 function lsKeys() { var out = []; try { for (var i = 0; i < localStorage.length; i++) out.push(localStorage.key(i)); } catch (e) {} return out; }
 function err(kind, msg) { var e = new Error(msg || kind); e[kind] = true; return e; }
 function strokeId(s) { return h53(JSON.stringify([s.t, s.c, s.w, s.W, s.p, s.a, s.ay])); }
+/* extra synced localStorage keys registered by other shell files (cards.js): [{rx, kind, merge(L, R)}].
+   They belong to no lesson (part null), so they are never held back while a lesson is on screen. */
+var PLUG = (window.SITE_SYNC_KINDS || []).filter(function (p) { return p && p.rx && p.kind && typeof p.merge === 'function'; });
+function plugOf(k) { for (var i = 0; i < PLUG.length; i++) if (PLUG[i].rx.test(k)) return PLUG[i]; return null; }
+function synced(k) { return RX.test(k) || !!plugOf(k); }
 function kindOf(k) {
   var m = RX.exec(k); if (m) return { part: m[1], kind: KIND[m[2]] };
   m = /^ink:(p\d\d):([^:]+)$/.exec(k); if (m) return { part: m[1], kind: 'ink', seg: m[2] };
+  var p = plugOf(k); if (p) return { part: null, kind: p.kind };
   return null;
 }
 
@@ -264,6 +270,7 @@ function merge(kind, L, R) {
   if (kind === 'place') return mergePlace(L, R);
   if (kind === 'open') return mergeOpen(L, R);
   if (kind === 'ink') return mergeInk(L, R);
+  for (var i = 0; i < PLUG.length; i++) if (PLUG[i].kind === kind) return PLUG[i].merge(L, R);
   throw err('local', 'unknown kind');
 }
 function sameData(kind, a, b) {
@@ -318,7 +325,7 @@ function detect() {
   detecting = Promise.resolve().then(function () {
     var first = !M.inited, t = first ? 1 : now(), seen = {}, changed = false;
     lsKeys().forEach(function (k) {
-      if (!RX.test(k)) return;
+      if (!synced(k)) return;
       seen[k] = 1;
       var raw = lsGet(k); if (raw == null) return;
       var h = h53(raw);
@@ -326,7 +333,7 @@ function detect() {
       onLocalChange(k, raw, t); M.snap[k] = h; markDirty(k); changed = true;
     });
     Object.keys(M.snap).forEach(function (k) {
-      if (!seen[k] && RX.test(k) && M.snap[k] !== '-') { onLocalChange(k, null, t); M.snap[k] = '-'; markDirty(k); changed = true; }
+      if (!seen[k] && synced(k) && M.snap[k] !== '-') { onLocalChange(k, null, t); M.snap[k] = '-'; markDirty(k); changed = true; }
     });
     return inkAll().then(function (all) {
       if (all) {
@@ -376,7 +383,7 @@ function pullRows(filter) {
 /* merge server rows into the device. Keys of the lesson on screen are not written (the page would overwrite them):
    they are only compared, and «news» tells whether the other device brought something new. */
 function applyRows(rows, holdPart) {
-  var news = false, failed = 0;
+  var news = false, failed = 0, wrote = [];
   var chain = Promise.resolve();
   rows.forEach(function (row) {
     var info = kindOf(row.k); if (!info) return;
@@ -390,12 +397,15 @@ function applyRows(rows, holdPart) {
           if (canon(mg) !== canon(R)) markDirty(row.k);     /* the server lacks something this device has: send it */
           return;
         }
-        var p = sameData(info.kind, mg, L) && info.kind !== 'ink' && info.kind !== 'notes' ? Promise.resolve() : writeLocal(row.k, mg);
+        var same = sameData(info.kind, mg, L), p = same && info.kind !== 'ink' && info.kind !== 'notes' ? Promise.resolve() : writeLocal(row.k, mg);
+        if (!same) wrote.push(row.k);
         return p.then(function () { if (canon(mg) !== canon(R)) markDirty(row.k); });
       });
     }).catch(function (e) { failed++; if (window.console) console.warn('sync: kept the local copy of ' + row.k + ': ' + e.message); });
   });
-  return chain.then(function () { saveMeta(); log('pull ' + rows.length + ' rows' + (holdPart ? ' (held ' + holdPart + ')' : '') + (news ? ' NEWS' : '') + (failed ? ' failed ' + failed : '')); return { news: news, failed: failed }; });
+  return chain.then(function () {
+    if (wrote.length && window.SITE_CARDS && window.SITE_CARDS.remoteChanged) { try { window.SITE_CARDS.remoteChanged(wrote); } catch (e) {} }   /* C-003 */
+    saveMeta(); log('pull ' + rows.length + ' rows' + (holdPart ? ' (held ' + holdPart + ')' : '') + (news ? ' NEWS' : '') + (failed ? ' failed ' + failed : '')); return { news: news, failed: failed }; });
 }
 function advanceSince(rows) { rows.forEach(function (r) { if (r.updated_at && r.updated_at > M.since) M.since = r.updated_at; }); }
 function pullIncremental(holdPart) {
@@ -490,7 +500,7 @@ function flushOnLeave() {
   frameFlush();
   var keys = [];
   try {
-    lsKeys().forEach(function (k) { if (RX.test(k)) { var raw = lsGet(k); if (raw != null && M.snap[k] !== h53(raw)) keys.push(k); } });
+    lsKeys().forEach(function (k) { if (synced(k)) { var raw = lsGet(k); if (raw != null && M.snap[k] !== h53(raw)) keys.push(k); } });
   } catch (e) {}
   Object.keys(M.dirty).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); });
   if (!keys.length) return;
@@ -585,7 +595,7 @@ function soon() {                         /* something may have been saved by th
       .catch(function () {});
   }, 800);
 }
-function showFrame(text, name, part) {
+function showFrame(text, name, part, seg) {
   var stage = $('stage');
   var blob = new Blob([text], { type: 'text/html;charset=utf-8' });
   frameUrl = URL.createObjectURL(blob);
@@ -598,7 +608,7 @@ function showFrame(text, name, part) {
     d.addEventListener('click', soon, false);
     w.addEventListener('scroll', soon, { passive: true });
   });
-  frame.src = frameUrl;
+  frame.src = frameUrl + (seg ? '#seg' + seg : '');      /* the lesson opens at that segment (step and classic lessons) */
   shownName = name; openPart = part;
   stage.appendChild(frame);
 }
@@ -616,10 +626,10 @@ function onFrameClick(e) {
 function go(h) { if (location.hash === h) route(); else location.hash = h; }
 function stageMsg(text) { var m = $('stageMsg'); m.textContent = text || ''; m.hidden = !text; }
 
-function openFile(n) {
+function openFile(n, seg) {
   var seq = ++routeSeq, name = fileOf(n), part = n === 'index' ? null : 'p' + n;
-  hideNews(); $('upload').hidden = true; $('stage').hidden = false;
-  if (frame && shownName === name && !pendingReload) return Promise.resolve();
+  hideNews(); $('upload').hidden = true; hideCards(); $('stage').hidden = false;
+  if (frame && shownName === name && !pendingReload && !seg) return Promise.resolve();
   pendingReload = false;
   stageMsg('טוען…');
   return teardown().then(function () {
@@ -637,7 +647,7 @@ function openFile(n) {
     return pre.then(function () {
       if (seq !== routeSeq) return;
       stageMsg('');
-      showFrame(f.text, name, part);
+      showFrame(f.text, name, part, seg);
       if (Object.keys(M.dirty).length) schedulePush(300); else if (curStatus === 'idle' || curStatus === 'saving') setStatus('ok');
       if (f.fromCache) refreshFile(name, f).then(function (changed) { if (changed && shownName === name) showNews('version'); }, function () {});
     });
@@ -657,7 +667,7 @@ function showNews(kind) {
 function hideNews() { $('news').hidden = true; }
 function reloadShown() {
   var h = location.hash; pendingReload = true; hideNews();
-  var m = /^#\/p(\d\d)$/.exec(h); openFile(m ? m[1] : 'index');
+  var m = /^#\/p(\d\d)(?:\/s\d+)?$/.exec(h); openFile(m ? m[1] : 'index');
 }
 function onVisible() {
   if (!sess()) return Promise.resolve();
@@ -667,14 +677,32 @@ function onVisible() {
   }).catch(onSyncError);
 }
 
+/* ---------------- flashcards screen (cards.js) ---------------- */
+function hideCards() { var c = $('cards'); if (c && !c.hidden) { c.hidden = true; if (window.SITE_CARDS) window.SITE_CARDS.leave(); } }
+function showCards(part) {
+  var seq = ++routeSeq;
+  hideNews();
+  return teardown().then(function () {
+    if (seq !== routeSeq) return;
+    stageMsg(''); $('stage').hidden = true; $('upload').hidden = true; $('cards').hidden = false;
+    window.SITE_CARDS.show(part);
+    if (Object.keys(M.dirty).length) schedulePush(300);
+  });
+}
+
 /* ---------------- upload page ---------------- */
+var CTYPE = { html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', json: 'application/json; charset=utf-8',
+  webp: 'image/webp', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
 function targetOf(fname) {
   var n = String(fname || '').normalize ? String(fname).normalize('NFC') : String(fname);
   if (/^index\.html?$/i.test(n)) return 'index.html';
   var m = /^(\d\d)_.+\.html?$/i.exec(n);
   if (m && +m[1] >= 1 && +m[1] <= 99) return 'p' + m[1] + '.html';
+  if (/^cards_index\.json$/.test(n) || /^cards_p\d\d\.json$/.test(n)) return n;        /* flashcards data */
+  if (/^cimg_[A-Za-z0-9._-]+\.(webp|png|jpe?g)$/i.test(n)) return n;                 /* flashcard images */
   return null;
 }
+function ctypeOf(target) { return CTYPE[String(target).split('.').pop().toLowerCase()] || 'application/octet-stream'; }
 var upPlan = [];
 function onFiles() {
   var files = Array.prototype.slice.call($('files').files || []), used = {}, list = $('upList');
@@ -684,7 +712,7 @@ function onFiles() {
     var a = doc.createElement('bdi'); a.textContent = f.name; li.appendChild(a);
     if (t) { li.appendChild(doc.createTextNode(' ← ')); var b = doc.createElement('bdi'); b.dir = 'ltr'; b.textContent = t; li.appendChild(b); }
     st.className = 'st';
-    if (!t) { st.textContent = 'לא קובץ שיעור, לא יועלה'; st.classList.add('skip'); }
+    if (!t) { st.textContent = 'לא קובץ שיעור או כרטיסיות, לא יועלה'; st.classList.add('skip'); }
     else if (used[t]) { st.textContent = 'כפול (' + used[t] + '), לא יועלה'; st.classList.add('skip'); }
     else { used[t] = f.name; st.textContent = 'ממתין'; upPlan.push({ file: f, target: t, st: st }); }
     li.appendChild(st); list.appendChild(li);
@@ -699,7 +727,7 @@ function doUpload() {
     chain = chain.then(function () {
       p.st.textContent = 'מעלה…'; p.st.className = 'st';
       return api('/storage/v1/object/' + encodeURIComponent(BUCKET) + '/' + encodeURIComponent(p.target), {
-        method: 'POST', body: p.file, headers: { 'Content-Type': 'text/html; charset=utf-8', 'x-upsert': 'true', 'cache-control': 'no-cache' }
+        method: 'POST', body: p.file, headers: { 'Content-Type': ctypeOf(p.target), 'x-upsert': 'true', 'cache-control': 'no-cache' }
       }).then(function (r) {
         if (!r.ok) return httpErr(r, 'upload');
         ok++; done.push(p.target); p.st.textContent = 'הועלה ✓'; p.st.className = 'st ok';
@@ -710,6 +738,8 @@ function doUpload() {
     });
   });
   return chain.catch(function () {}).then(function () { return dropFiles(done); }).then(function () {
+    if (window.SITE_CARDS) return window.SITE_CARDS.dropped(done).catch(function () {});
+  }).then(function () {
     var s = $('upSum'); s.hidden = false; s.className = 'msg' + (bad ? ' bad' : '');
     s.textContent = 'הועלו ' + ok + ' מתוך ' + plan.length + ' קבצים.' + (bad ? ' את מה שנכשל מעלים שוב.' : '');
     $('files').disabled = false; $('upGo').disabled = !upPlan.length;
@@ -720,7 +750,7 @@ function showUpload() {
   routeSeq++;
   hideNews();
   return teardown().then(function () {
-    stageMsg(''); $('stage').hidden = true; $('upload').hidden = false;
+    stageMsg(''); $('stage').hidden = true; hideCards(); $('upload').hidden = false;
     $('upList').innerHTML = ''; $('upSum').hidden = true; $('files').value = ''; upPlan = []; $('upGo').disabled = true;
     if (Object.keys(M.dirty).length) schedulePush(300);
   });
@@ -742,9 +772,14 @@ function sessionLost() {
 function route() {
   if (!sess()) { showLogin(); return Promise.resolve(); }
   showApp();
-  var h = location.hash, m = /^#\/p(\d\d)$/.exec(h);
-  if (m) return openFile(m[1]);
+  var h = location.hash, m = /^#\/p(\d\d)(?:\/s(\d{1,3}))?$/.exec(h), mc = /^#\/cards(?:\/p(\d\d)|\/(parts))?$/.exec(h);
+  if (window.SITE_CARDS) window.SITE_CARDS.entry(!m && !mc && h !== '#/upload');   /* the «כרטיסיות» button: lesson list only */
+  var back = !!(m && window.SITE_CARDS && window.SITE_CARDS.returnable());          /* a lesson opened from a card (C-006) */
+  if (!m && window.SITE_CARDS) window.SITE_CARDS.forgetReturn();
+  if ($('cardsBackBtn')) $('cardsBackBtn').hidden = !back;
+  if (m) return openFile(m[1], m[2] ? +m[2] : 0);
   if (h === '#/upload') return showUpload();
+  if (mc && window.SITE_CARDS) return showCards(mc[1] || mc[2] || null);
   return openFile('index');
 }
 function signIn(e) {
@@ -759,8 +794,10 @@ function signIn(e) {
       pw = null; pwEl.value = '';
       if (r.ok) return r.json().then(function (j) {
         saveSess(j); planRefresh(); m.hidden = true; setStatus('idle');
-        if (!location.hash || location.hash === '#') location.hash = '#/'; else route();
-        push();
+        return forUser(j.user && j.user.id).then(function () {
+          if (!location.hash || location.hash === '#') location.hash = '#/'; else route();
+          push();
+        });
       });
       return r.text().then(function (t) {
         m.className = 'msg bad';
@@ -772,6 +809,27 @@ function signIn(e) {
     }, function () { pwEl.value = ''; m.className = 'msg bad'; m.textContent = 'אין חיבור לשרת. בודקים את האינטרנט ומנסים שוב.'; })
     .then(function () { btn.disabled = false; });
 }
+/* the account whose work is on this device. When another account signs in, the device copy of the previous account's
+   work (synced keys, lesson keys, ink, sync meta, local card keys) is removed before anything is pulled or pushed (R-004). */
+function inkClear() {
+  return idb().then(function (db) {
+    if (!db) return;
+    return new Promise(function (res) {
+      try { var tx = db.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).clear(); tx.oncomplete = tx.onabort = tx.onerror = function () { res(); }; }
+      catch (e) { res(); }
+    });
+  });
+}
+function forUser(uid) {
+  if (!uid) return Promise.resolve();
+  if (!M.uid || M.uid === uid) { if (!M.uid) { M.uid = uid; saveMeta(); } return Promise.resolve(); }
+  log('another account signed in: the previous account\'s device copy is removed');
+  var local = (window.SITE_CARDS && window.SITE_CARDS.localKeys) || [];
+  lsKeys().forEach(function (k) { if (synced(k) || /^bioa_p\d\d_/.test(k) || local.indexOf(k) >= 0) lsDel(k); });
+  lsDel(MKEY); M = loadMeta(); M.uid = uid; lastRemote = {}; lastInk = {};
+  saveMeta();
+  return inkClear();
+}
 function signOut() {
   var s = sess();
   var before = s ? push().catch(function () {}) : Promise.resolve();
@@ -779,6 +837,7 @@ function signOut() {
     if (s) { try { fetch(API + '/auth/v1/logout', { method: 'POST', keepalive: true, headers: { apikey: KEY, Authorization: 'Bearer ' + s.access_token } }).catch(function () {}); } catch (e) {} }
     lsDel(SKEY); clearTimeout(refreshTimer); memCache = {};
     try { if (window.caches) caches.delete(LCACHE); } catch (e) {}
+    hideCards(); if (window.SITE_CARDS) window.SITE_CARDS.reset();
     lastRemote = {}; hideNews(); stageMsg('');
     history.replaceState(null, '', location.pathname + location.search);
     showLogin();
@@ -794,13 +853,27 @@ $('loginForm').addEventListener('submit', signIn);
 $('homeBtn').addEventListener('click', function () { go('#/'); });
 $('updBtn').addEventListener('click', function () { go('#/upload'); });
 $('outBtn').addEventListener('click', function () { signOut(); });
+if ($('cardsBackBtn')) $('cardsBackBtn').addEventListener('click', function () { if (window.SITE_CARDS) window.SITE_CARDS.comeBack(); });
 $('newsReload').addEventListener('click', reloadShown);
 $('newsClose').addEventListener('click', hideNews);
 $('files').addEventListener('change', onFiles);
 $('upGo').addEventListener('click', doUpload);
 $('upBack').addEventListener('click', function () { go('#/'); });
 window.addEventListener('hashchange', route);
-window.addEventListener('storage', function (e) { if (e.key === 'bioa_lesson_theme') applyTheme(); if (!e.key || RX.test(e.key)) soon(); });
+window.addEventListener('storage', function (e) { if (e.key === 'bioa_lesson_theme') applyTheme(); if (!e.key || synced(e.key)) soon(); });
+if ($('cardsEntryBtn')) $('cardsEntryBtn').addEventListener('click', function () { go('#/cards'); });
+if (window.SITE_CARDS) window.SITE_CARDS.init({ api: api, httpErr: httpErr, bucket: BUCKET, go: go,
+  signedIn: function () { return !!sess(); },
+  changed: function () { if (curStatus !== 'offline') setStatus('saving'); soon(); },     /* same debounce as the lessons */
+  sync: function () { return onVisible(); },
+  repair: function (k) {                  /* an unreadable card key: kept aside, then taken again from the server (R-005) */
+    if (!sess() || !synced(k)) return Promise.resolve();
+    return pullRows('&k=eq.' + encodeURIComponent(k)).then(function (rows) {
+      var raw = lsGet(k); if (raw != null) lsSet(k + '_unreadable', raw);
+      lsDel(k); delete lastRemote[k];
+      return applyRows(rows, null);
+    }).catch(function () {});
+  } });
 window.addEventListener('online', function () { backoff = 0; if (sess()) push(); });
 window.addEventListener('offline', function () { if (sess()) setStatus('offline'); });
 doc.addEventListener('visibilitychange', function () {
@@ -817,9 +890,10 @@ setInterval(function () {
   detect().then(function (c) { if (c) { if (curStatus !== 'offline') setStatus('saving'); schedulePush(); } }).catch(function () {});
 }, POLL_MS);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') { try { navigator.serviceWorker.register('sw.js').catch(function () {}); } catch (e) {} }
-if (sess()) { planRefresh(); route(); } else showLogin();
+if (sess()) { if (!M.uid && sess().user && sess().user.id) { M.uid = sess().user.id; saveMeta(); } planRefresh(); route(); } else showLogin();
 
 /* hooks for the automated test (read-only views and the same actions the events trigger) */
 window.__site = { meta: function () { return M; }, status: function () { return curStatus; }, push: push, detect: detect,
-  onVisible: onVisible, checkPull: checkPull, frame: function () { return frame; }, openPart: function () { return openPart; }, merge: merge, strokeId: strokeId, log: function () { return LOG.slice(); } };
+  onVisible: onVisible, checkPull: checkPull, frame: function () { return frame; }, openPart: function () { return openPart; }, merge: merge, strokeId: strokeId, log: function () { return LOG.slice(); },
+  cards: window.SITE_CARDS ? window.SITE_CARDS.test : null };
 })();
