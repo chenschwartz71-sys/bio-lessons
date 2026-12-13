@@ -62,6 +62,7 @@ function setStatus(s, detail) {
   el.className = 'status ' + s;
   $('statusText').textContent = STATUS_TEXT[s] || s;
   el.title = detail ? STATUS_TEXT[s] + ' (' + detail + ')' : STATUS_TEXT[s];
+  el.setAttribute('aria-label', STATUS_TEXT[s] || s);   /* read out also when the text is hidden on a narrow bar (F-006) */
 }
 
 /* ---------------- session ---------------- */
@@ -135,12 +136,14 @@ function httpErr(r, what) {
    notesH[k]   {seg: hash of the text}, notesT[k] {seg: change time}   (the lesson keeps no times)
    chT[k]      change time of an open_v1 key
    inkBase[k]  stroke ids of the local IndexedDB record last seen; tomb[k] erased stroke ids
+   ansN[k]     number of answer attempts last seen; ansR[k] reset time inferred when a lesson file older than 13.12.2026
+               (no reset marker of its own) emptied its answers: the sync then treats it as a reset (F-001)
    dirty[k]    counter of local changes not yet confirmed by the server; since = newest updated_at pulled */
 var M = loadMeta();
 function loadMeta() {
   var m = null; try { m = JSON.parse(lsGet(MKEY)); } catch (e) {}
   m = (m && typeof m === 'object') ? m : {};
-  ['snap', 'notesH', 'notesT', 'chT', 'inkBase', 'tomb', 'dirty'].forEach(function (k) { if (!m[k] || typeof m[k] !== 'object') m[k] = {}; });
+  ['snap', 'notesH', 'notesT', 'chT', 'inkBase', 'tomb', 'dirty', 'ansN', 'ansR'].forEach(function (k) { if (!m[k] || typeof m[k] !== 'object') m[k] = {}; });
   m.since = m.since || '';
   return m;
 }
@@ -208,8 +211,11 @@ function inkPut(k, d) {
    place:   newer d.t wins.   open: newer m.t wins.
    ink:     union of strokes by id (hash of the stroke) minus the erased ids of both sides (m.x, capped). */
 function normEnv(v) { return (v && typeof v === 'object' && 'd' in v) ? { d: v.d, m: v.m || {} } : { d: v === undefined ? null : v, m: {} }; }
+/* answers also carry d.r = time of the last «למחוק את התשובות» (13.12.2026, F-001): the newer marker of both sides
+   wins and every attempt not newer than it is dropped, so a reset holds on every device and later answers survive */
 function mergeAns(L, R) {
-  var q = {}, any = false;
+  var q = {}, any = false, rs = 0;
+  [L, R].forEach(function (e) { var d = e && e.d; if (d && typeof d === 'object' && +d.r > rs) rs = +d.r; });
   [L, R].forEach(function (e) {
     var d = e && e.d; if (!d || typeof d !== 'object') return; any = true;
     var qq = d.q || {};
@@ -221,12 +227,13 @@ function mergeAns(L, R) {
   if (!any) return { d: null, m: {} };
   Object.keys(q).forEach(function (id) {
     var seen = {}, out = [];
-    q[id].forEach(function (x) { var key = x.l + '|' + (+x.t || 0); if (!seen[key]) { seen[key] = 1; out.push({ l: x.l, t: +x.t || 0 }); } });
+    q[id].forEach(function (x) { var key = x.l + '|' + (+x.t || 0); if (!seen[key] && !(rs && (+x.t || 0) <= rs)) { seen[key] = 1; out.push({ l: x.l, t: +x.t || 0 }); } });
     out.forEach(function (x, i) { x._i = i; });
     out.sort(function (a, b) { return a.t - b.t || a._i - b._i; });
-    q[id] = out.map(function (x) { return { l: x.l, t: x.t }; });
+    if (out.length) q[id] = out.map(function (x) { return { l: x.l, t: x.t }; }); else delete q[id];
   });
-  return { d: { v: 2, m1: 1, q: q }, m: {} };
+  var d = { v: 2, m1: 1, q: q }; if (rs) d.r = rs;
+  return { d: d, m: {} };
 }
 function mergeNotes(L, R) {
   var dl = (L && L.d) || {}, dr = (R && R.d) || {}, tl = (L && L.m) || {}, tr = (R && R.m) || {};
@@ -284,16 +291,20 @@ function sameData(kind, a, b) {
 function localEnv(k) {
   var info = kindOf(k);
   if (info.kind === 'ink') return inkGet(k).then(function (v) { return v ? { d: { s: v.s, t: v.t || 0 }, m: { x: (M.tomb[k] || []).slice() } } : { d: null, m: { x: (M.tomb[k] || []).slice() } }; });
+  return Promise.resolve(lsEnv(k, info));
+}
+function lsEnv(k, info) {                 /* synchronous: also used on pagehide */
   var raw = lsGet(k), d = null;
   if (raw != null) { d = JSON.parse(raw); if (!d || typeof d !== 'object') throw err('local', 'unreadable ' + k); }
   if (info.kind === 'ans' && !d) {        /* a device that still has only the old v1 answers: import them like the lesson does */
     var r1 = lsGet(k.replace('_v2', '_v1')), o1 = null; try { o1 = r1 && JSON.parse(r1); } catch (e) {}
     if (o1 && typeof o1 === 'object') { d = { v: 2, m1: 1, q: {} }; Object.keys(o1).forEach(function (id) { if (typeof o1[id] === 'string' && o1[id]) d.q[id] = [{ l: o1[id], t: 0 }]; }); }
   }
+  if (info.kind === 'ans' && d && M.ansR[k] && !(+d.r >= M.ansR[k])) { d = JSON.parse(JSON.stringify(d)); d.r = M.ansR[k]; }   /* reset seen on an older lesson file */
   var m = {};
   if (info.kind === 'notes') m = JSON.parse(JSON.stringify(M.notesT[k] || {}));
   if (info.kind === 'open') m = { t: M.chT[k] || 0 };
-  return Promise.resolve({ d: d, m: m });
+  return { d: d, m: m };
 }
 /* write a merged value into the device (only for a lesson that is not on screen) */
 function writeLocal(k, env) {
@@ -315,26 +326,17 @@ function writeLocal(k, env) {
     var hs = {}; Object.keys(env.d || {}).forEach(function (s) { hs[s] = h53(String(env.d[s])); }); M.notesH[k] = hs;
   }
   if (info.kind === 'open') M.chT[k] = (env.m && +env.m.t) || 0;
+  if (info.kind === 'ans') M.ansN[k] = ansCount(env.d);
   return Promise.resolve();
 }
+function ansCount(d) { var n = 0; if (d && d.q && typeof d.q === 'object') Object.keys(d.q).forEach(function (id) { n += Array.isArray(d.q[id]) ? d.q[id].length : 1; }); return n; }
 
 /* ---------------- local change detection ---------------- */
 var detecting = null, lastInk = {};
 function detect() {
   if (detecting) return detecting;
   detecting = Promise.resolve().then(function () {
-    var first = !M.inited, t = first ? 1 : now(), seen = {}, changed = false;
-    lsKeys().forEach(function (k) {
-      if (!synced(k)) return;
-      seen[k] = 1;
-      var raw = lsGet(k); if (raw == null) return;
-      var h = h53(raw);
-      if (M.snap[k] === h) return;
-      onLocalChange(k, raw, t); M.snap[k] = h; markDirty(k); changed = true;
-    });
-    Object.keys(M.snap).forEach(function (k) {
-      if (!seen[k] && synced(k) && M.snap[k] !== '-') { onLocalChange(k, null, t); M.snap[k] = '-'; markDirty(k); changed = true; }
-    });
+    var first = !M.inited, changed = detectLS(first ? 1 : now());
     return inkAll().then(function (all) {
       if (all) {
         lastInk = all;
@@ -348,8 +350,32 @@ function detect() {
   }).then(function (c) { detecting = null; return c; }, function (e) { detecting = null; throw e; });
   return detecting;
 }
+/* the localStorage half of detect(), synchronous: run also on pagehide, so a note typed a moment before a reload or
+   close leaves with its real change time and not with an old one or none (13.12.2026, F-003) */
+function detectLS(t) {
+  var seen = {}, changed = false;
+  lsKeys().forEach(function (k) {
+    if (!synced(k)) return;
+    seen[k] = 1;
+    var raw = lsGet(k); if (raw == null) return;
+    if (!(k in M.ansN) && RX.test(k) && /_answers_v2$/.test(k)) { try { M.ansN[k] = ansCount(JSON.parse(raw)); } catch (e) {} }
+    var h = h53(raw);
+    if (M.snap[k] === h) return;
+    onLocalChange(k, raw, t); M.snap[k] = h; markDirty(k); changed = true;
+  });
+  Object.keys(M.snap).forEach(function (k) {
+    if (!seen[k] && synced(k) && M.snap[k] !== '-') { onLocalChange(k, null, t); M.snap[k] = '-'; markDirty(k); changed = true; }
+  });
+  return changed;
+}
 function onLocalChange(k, raw, t) {
   var kind = kindOf(k).kind;
+  if (kind === 'ans') {                   /* an older lesson file's reset: its answers emptied, no marker of its own */
+    var a = null; try { a = raw ? JSON.parse(raw) : null; } catch (e) {}
+    var n = ansCount(a);
+    if (t > 1 && a && typeof a === 'object' && !n && !(+a.r > 0) && (M.ansN[k] || 0) > 0) M.ansR[k] = t;
+    M.ansN[k] = n;
+  }
   if (kind === 'notes') {
     var o = {}; try { o = raw ? JSON.parse(raw) || {} : {}; } catch (e) { o = {}; }
     var prev = M.notesH[k] || {}, T = M.notesT[k] || (M.notesT[k] = {}), cur = {}, segs = {};
@@ -481,7 +507,7 @@ var verifyTimer = 0;
 function planVerify() { clearTimeout(verifyTimer); verifyTimer = setTimeout(checkPull, 3000); }
 function checkPull() {
   if (!sess() || pushing) return Promise.resolve();
-  return pullIncremental(openPart).then(function (res) {
+  return detect().catch(function () {}).then(function () { return pullIncremental(openPart); }).then(function (res) {
     if (res.news) showNews('work');
     if (Object.keys(M.dirty).length) return push();
   }).catch(function (e) { if (!e.offline && !e.auth) log('check-pull error ' + e.message); });
@@ -501,6 +527,7 @@ function flushOnLeave() {
   var keys = [];
   try {
     lsKeys().forEach(function (k) { if (synced(k)) { var raw = lsGet(k); if (raw != null && M.snap[k] !== h53(raw)) keys.push(k); } });
+    if (M.inited && detectLS(now())) saveMeta();             /* stamp what changed with its real time before sending (F-003) */
   } catch (e) {}
   Object.keys(M.dirty).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); });
   if (!keys.length) return;
@@ -509,7 +536,7 @@ function flushOnLeave() {
     try {
       var info = kindOf(k), L;
       if (info.kind === 'ink') { var v = lastInk[k]; if (!v) return; L = { d: { s: v.s, t: v.t || 0 }, m: { x: (M.tomb[k] || []).slice() } }; }
-      else { var raw = lsGet(k); if (raw == null) return; L = { d: JSON.parse(raw), m: info.kind === 'notes' ? (M.notesT[k] || {}) : info.kind === 'open' ? { t: M.chT[k] || now() } : {} }; }
+      else { L = lsEnv(k, info); if (L.d == null) return; if (info.kind === 'open' && !L.m.t) L.m.t = now(); }
       body.push({ user_id: s.user.id, k: k, v: lastRemote[k] ? merge(info.kind, L, lastRemote[k]) : L });
     } catch (e) {}
   });
@@ -640,7 +667,8 @@ function openFile(n, seg) {
     });
   }).then(function (f) {
     if (seq !== routeSeq) return;
-    var pre = part ? pullPart(part).then(function (r) { if (r.failed) setStatus('error', 'חלק מהנתונים לא מוזגו'); }, function (e) {
+    /* local changes are stamped first (notes, open, erased strokes), so the merge never lets an older copy win (F-003) */
+    var pre = part ? detect().catch(function () {}).then(function () { return pullPart(part); }).then(function (r) { if (r.failed) setStatus('error', 'חלק מהנתונים לא מוזגו'); }, function (e) {
       if (e.auth) throw e;
       setStatus(e.offline ? 'offline' : 'error');            /* show the local copy anyway */
     }) : Promise.resolve();

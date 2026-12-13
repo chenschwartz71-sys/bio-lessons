@@ -180,3 +180,7 @@ background:var(--card);padding:6px 6px;line-height:1.3}
 .ctally .g-k b{color:var(--ok)}.ctally .g-p b{color:var(--warn)}.ctally .g-n b{color:var(--bad)}
 .cendbtns{margin-top:20px}
 @media (max-width:420px){.cwrap{padding-inline:12px}.csess .ctop{margin-inline:-12px;padding-inline:12px}}
+
+/* 13.12.2026 (F-012): a heading that gets the focus from the script (after «הבנתי», a reset, «חזרה») is not a control:
+   no ring on it after a tap or click (#cards :focus-visible above is more specific than .cwrap h1:focus) */
+#cards h1[tabindex="-1"]:focus,#cards h1[tabindex="-1"]:focus-visible{outline:none}

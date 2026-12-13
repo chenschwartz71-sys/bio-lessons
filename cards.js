@@ -800,7 +800,7 @@ function resetAfter(r) {
   if (r.part) seen[r.part] = 1;
   return Object.keys(seen).some(function (p) {
     if (!(p in marks)) marks[p] = +(states(p)._reset) || 0;
-    return marks[p] > (+r.at || 0);
+    return marks[p] > (+r.t0 || +r.at || 0);                 /* reset after the session began (F-005) */
   });
 }
 function allResumes() { var o = readObj(RESK) || {}, out = {}; Object.keys(o).forEach(function (k) { if (okResume(o[k]) && !resetAfter(o[k])) out[k] = o[k]; }); return out; }

@@ -74,3 +74,6 @@ input[type=email],input[type=password]{font-size:18px;padding:13px 14px;border-r
 .bback{border-color:var(--accent);color:var(--accent);font-weight:bold}
 @media (max-width:560px){.bar{gap:8px;padding:6px 8px}.bbtn{min-height:48px;padding:6px 10px;font-size:15px}.status{font-size:15px}
 .bar .bback:not([hidden])~.status #statusText{display:none}}
+
+/* 13.12.2026 (F-013): on a phone each file's status gets its own line under the file name */
+@media (max-width:560px){.uplist .st{display:block;margin-inline-start:0}}
