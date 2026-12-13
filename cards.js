@@ -7,7 +7,9 @@
    They are downloaded with the user's token (app.js api()), cached with the Cache API for offline use, and refreshed
    when online (a part file is downloaded again when its "v" in the index changes).
    Synced (app.js, through window.SITE_SYNC_KINDS):
-     bioa_pNN_cards_v1      {cardId: {b, due, ok, bad, t, last}, _reset?: ms}   (b:0 = "new again", written by undo)
+     bioa_pNN_cards_v1      {cardId: {b, due, ok, bad, t, last, rm?}, _reset?: ms}   (b:0 = "new again", written by undo;
+                            rm:1 = the student removed the card («להסיר את הכרטיסייה»): it is never offered or counted again;
+                            the rest of the record is kept, so «ביטול» / «להחזיר אותן» bring the card back as it was)
      bioa_cards_settings_v1 {perDay, mustOnly, t}
      bioa_cards_day_v1      {date, by: {deviceId: {n, t}}, t}   new cards first answered in «היום», per device; summed
    Local only (never synced): bioa_cards_device_v1 (device id), bioa_cards_resume_v1 (place in a session),
@@ -21,7 +23,7 @@ var SETK = 'bioa_cards_settings_v1', DAYK = 'bioa_cards_day_v1', DEVK = 'bioa_ca
   RETK = 'bioa_cards_return_v1' /* sessionStorage */, INTROK = 'bioa_cards_intro_v1', HINTK = 'bioa_cards_hints_v1', CACHE_NAME = 'site-lessons-v1', INDEX = 'cards_index.json';
 var PRX = /^bioa_(p\d\d)_cards_v1$/;
 var IV = [1, 1, 2, 5, 10, 21];                 /* interval in days by box (index 1..5) */
-var PER_DAY = [10, 20, 30, 50], ROUND = 30, GAP = 3, HINT_TIMES = 20, FLIP_LOCK_MS = 350;
+var PER_DAY = [10, 20, 30, 50], ROUND = 30, GAP = 3, HINT_TIMES = 20, FLIP_LOCK_MS = 350, RM_LOCK_MS = 600;
 var REFRESH_MS = 30000, ABSENT_MS = 600000;
 var GRADE = {
   n: { label: 'לא ידעתי', hint: 'עוד בתרגול הזה', key: '1' },
@@ -121,7 +123,11 @@ function answerEl(c) {
    per part: merge per card id, the state with the larger t wins (ties: a fixed order, so both devices agree);
      the newest reset marker (_reset: ms) wins and every state older than it is dropped;
    settings: newer t wins; day counter: the newer date wins; on the same date, per device the newer t wins (summed when read).
-   A card id that is not in the data any more keeps its state. */
+   A card id that is not in the data any more keeps its state.
+   Removed cards (rm:1) follow the same rule: a removal is a write with a fresh t, so it wins over an older answer and a
+   restore (the record without rm, fresh t) wins over an older removal. A reset does not bring a removed card back: when the
+   newest state of a card is a removal older than the reset marker, only {rm:1, t} is kept (its progress is erased like
+   every other card's, the removal stays). */
 function newer(x, y) {
   if (!isObj(x)) return isObj(y) ? y : null;
   if (!isObj(y)) return x;
@@ -137,7 +143,9 @@ function mergeCards(L, R) {
   if (rs) d._reset = rs;
   Object.keys(a).concat(Object.keys(b)).forEach(function (id) {
     if (id === '_reset' || Object.prototype.hasOwnProperty.call(d, id)) return;
-    var w = newer(a[id], b[id]); if (w && (+w.t || 0) > rs) d[id] = w;
+    var w = newer(a[id], b[id]); if (!w) return;
+    if ((+w.t || 0) > rs) d[id] = w;
+    else if (w.rm) d[id] = { rm: 1, t: +w.t || 0 };           /* removed before the reset: stays removed, progress erased */
   });
   return { d: d, m: {} };
 }
@@ -215,6 +223,12 @@ function dayForget(parts) {
 function partKey(p) { return 'bioa_p' + p + '_cards_v1'; }
 function states(p) { return readObj(partKey(p)) || {}; }
 function validState(s) { return isObj(s) && +s.b >= 1 ? s : null; }
+function isRemoved(s) { return isObj(s) && !!s.rm; }
+/* -> function(ref) true when that card is removed; the part states are read once per call */
+function goneCheck() {
+  var cache = {};
+  return function (r) { var s = cache[r.p] || (cache[r.p] = states(r.p)); return isRemoved(s[r.c.id]); };
+}
 
 /* the schedule of one answer. prev = the card's state or null (new); g = 'n' | 'p' | 'k';
    o = {today, full: keep the box of a not-yet-due card, repeat: the card was answered «לא ידעתי» earlier in this session, now} */
@@ -498,12 +512,24 @@ function closeBig(noFocus) {
 /* ---------------- decks ---------------- */
 function partOf(n) { return IDX ? IDX.parts.filter(function (x) { return x.part === n; })[0] || null : null; }
 function partTitle(p) { var pj = PARTS[p.part]; return (pj && pj.title) || p.title || ''; }
-function refs(onlyPart) {                      /* cards in part and card order, «רק חובה» applied */
+function refs(onlyPart) {                      /* cards in part and card order, «רק חובה» applied, removed cards left out */
   var out = [], must = settings().mustOnly;
   if (!IDX) return out;
   IDX.parts.forEach(function (p) {
     var pj = PARTS[p.part]; if (!pj || (onlyPart && p.part !== onlyPart)) return;
-    pj.cards.forEach(function (c) { if (must && c.level === 'extra') return; out.push({ p: p.part, c: c }); });
+    var st = states(p.part);
+    pj.cards.forEach(function (c) { if ((must && c.level === 'extra') || isRemoved(st[c.id])) return; out.push({ p: p.part, c: c }); });
+  });
+  return out;
+}
+/* removed cards that are in the card files (an id no longer in the data is not counted); onlyPart: one part */
+function removedRefs(onlyPart) {
+  var out = [];
+  if (!IDX) return out;
+  IDX.parts.forEach(function (p) {
+    var pj = PARTS[p.part]; if (!pj || (onlyPart && p.part !== onlyPart)) return;
+    var st = states(p.part);
+    pj.cards.forEach(function (c) { if (isRemoved(st[c.id])) out.push({ p: p.part, c: c }); });
   });
   return out;
 }
@@ -599,7 +625,7 @@ function todaySentence(t) {
 }
 function resumeBox(w, onlyPart) {
   var r = loadResume(onlyPart); if (!r) return false;
-  var done = Object.keys(r.first).length, total = r.total || r.q.length, key = r.key;
+  var done = Object.keys(r.first).length, total = Math.max(done, (r.total || r.q.length) - goneIn(r).lost), key = r.key;
   var b = choice('cmode main cresume', 'להמשיך מאיפה שעצרת', 'עצרת ' + deckName(r.mode, r.part) + ', אחרי ' + fmt(done) + ' מתוך ' + fmt(total) + '.', function () { resume(key); });
   b.id = 'cResume'; w.appendChild(b);
   return true;
@@ -638,6 +664,14 @@ function renderHome(redraw) {
     b3.dataset.mode = 'mistakes'; more.appendChild(b3);
     w.appendChild(more);
     note(w, 'בקורס יש ' + nCards(c.total) + (settings().mustOnly ? ' חובה' : '') + '. חדשות: ' + fmt(c.fresh) + '. נלמדו היטב: ' + fmt(c.well) + '.', 'csum').id = 'cSum';
+    var nr = removedRefs().length;
+    if (nr) {                                     /* one quiet line, only when something was removed */
+      var rl = el('div', 'crmhome'); rl.id = 'cRemoved';
+      rl.appendChild(el('span', 'crmt', 'הסרת ' + nCards(nr) + '.'));
+      var rb = btn('bbtn crmb', nr === 1 ? 'להחזיר אותה' : 'להחזיר אותן', confirmRestore); rb.id = 'cRestore';
+      rb.setAttribute('aria-label', nr === 1 ? 'להחזיר אותה: את הכרטיסייה שהסרת' : 'להחזיר אותן: את ' + allOf(nr) + ' שהסרת');
+      rl.appendChild(rb); w.appendChild(rl);
+    }
     settingsBlock(w);
     var how = btn('bbtn clink', 'איך זה עובד?', renderIntro); how.id = 'cHow'; w.appendChild(how);
   }, redraw);
@@ -685,7 +719,10 @@ function renderParts(redraw) {
     IDX.parts.forEach(function (p) {
       if (!PARTS[p.part]) return;
       var k = counts(p.part);
-      if (!k.total) { hidden++; return; }                 /* only extra cards while «רק חובה» is on (R-012) */
+      if (!k.total) {                                     /* only extra cards while «רק חובה» is on (R-012), or every card removed */
+        if (settings().mustOnly && PARTS[p.part].cards.some(function (c) { return c.level === 'extra' && !isRemoved(states(p.part)[c.id]); })) hidden++;
+        return;
+      }
       var row = btn('cpart', null, function () { ctx.go('#/cards/p' + p.part); });
       row.dataset.part = 'p' + p.part;
       row.appendChild(el('span', 'ct', partLabel(p.part) + ': ' + partTitle(p)));
@@ -705,7 +742,8 @@ function renderPart(part, redraw) {
     var h = headline(w, partLabel(part) + ': ' + partTitle(p)); h.className = 'cph';
     takeFlash(w);
     if (!k.total) {
-      note(w, 'בחלק הזה יש רק כרטיסיות הרחבה, והן מוסתרות כי בחרת «רק כרטיסיות חובה».');
+      note(w, removedRefs(part).length === PARTS[part].cards.length ? 'הסרת את כל הכרטיסיות בחלק הזה.'
+        : 'בחלק הזה יש רק כרטיסיות הרחבה, והן מוסתרות כי בחרת «רק כרטיסיות חובה».');
     } else {
       var withImg = refs(part).filter(function (r) { return imgData(r.c); }).length;
       note(w, 'בחלק הזה ' + partLine(k) + '.' + (withImg ? (withImg === 1 ? ' אחת מהן עם תמונה.' : ' מהן ' + fmt(withImg) + ' עם תמונה.') : ''), 'clead').id = 'cPartSum';
@@ -726,11 +764,13 @@ function renderPart(part, redraw) {
 function confirmReset(part) {
   var back = function () { if (part) renderPart(part); else { setOpen = true; renderHome(); } };
   page('confirm', { part: part }, function (w) {
-    var n = part && PARTS[part] ? PARTS[part].cards.length : 0;
+    var nrm = removedRefs(part || null).length;
+    var n = part && PARTS[part] ? PARTS[part].cards.length - nrm : 0;
     headline(w, part ? 'לאפס את ההתקדמות ב' + partLabel(part) + '?' : 'לאפס את כל הכרטיסיות?');
     note(w, part ? 'כל מה שתרגלת ב' + partLabel(part) + ' יימחק, בכל המכשירים: מה ידעת, מה לא ידעת ומתי כל כרטיסייה צריכה לחזור. ' +
       (n ? allOf(n) + ' של החלק ' + (n === 1 ? 'תהיה שוב חדשה.' : 'יהיו שוב חדשות.') : 'כל הכרטיסיות של החלק יהיו שוב חדשות.')
       : 'כל מה שתרגלת בכל החלקים יימחק, בכל המכשירים: מה ידעת, מה לא ידעת ומתי כל כרטיסייה צריכה לחזור. כל הכרטיסיות יהיו שוב חדשות.', 'clead');
+    if (nrm) note(w, nrm === 1 ? 'הכרטיסייה שהסרת תישאר מוסרת.' : 'הכרטיסיות שהסרת יישארו מוסרות.', 'clead').id = 'cResetRm';
     note(w, 'אי אפשר לבטל את זה. התשובות שכתבת בשיעורים לא יימחקו.', 'cwarn');
     var row = el('div', 'cconfirm');
     var no = btn('cmode main', 'לא, להשאיר', back); no.id = 'cNo';
@@ -741,7 +781,11 @@ function confirmReset(part) {
 }
 function resetParts(parts, all) {
   var now = Date.now(), ok = true;
-  parts.forEach(function (p) { ok = lsSet(partKey(p), JSON.stringify({ _reset: now })) && ok; });
+  parts.forEach(function (p) {
+    var old = readObj(partKey(p)) || {}, o = { _reset: now };
+    Object.keys(old).forEach(function (id) { if (id !== '_reset' && isRemoved(old[id])) o[id] = { rm: 1, t: +old[id].t || 0 }; });   /* stays removed (same as the merge) */
+    ok = lsSet(partKey(p), JSON.stringify(o)) && ok;
+  });
   ok = dayForget(all ? null : parts) && ok;
   dropResumes();                               /* only the saved places that hold cards of these parts (C-004) */
   changed();
@@ -760,10 +804,44 @@ function doReset(part) {
   focusFirst('h1');
 }
 
+/* ---------------- removed cards: «להחזיר אותן» (home) ---------------- */
+function confirmRestore() {
+  var n = removedRefs().length; if (!n) { renderHome(); return; }
+  page('confirm', { restore: true }, function (w) {
+    headline(w, n === 1 ? 'להחזיר את הכרטיסייה שהסרת?' : 'להחזיר את ' + allOf(n) + ' שהסרת?');
+    note(w, n === 1 ? 'היא תחזור לתרגול בכל המכשירים, עם ההתקדמות שהייתה לה לפני שהסרת אותה.'
+      : 'הן יחזרו לתרגול בכל המכשירים, עם ההתקדמות שהייתה להן לפני שהסרת אותן.', 'clead');
+    var row = el('div', 'cconfirm');
+    var no = btn('cmode main', 'לא, להשאיר', function () { renderHome(); focusFirst('#cRestore'); }); no.id = 'cNo';
+    var yes = btn('cmode', 'כן, להחזיר', doRestore); yes.id = 'cYes';
+    row.appendChild(no); row.appendChild(yes); w.appendChild(row);
+  });
+  focusFirst('#cNo');
+}
+/* every removed record on this device loses rm and gets a fresh t (so the sync keeps it); box, due, ok, bad stay */
+function restoreRec(rec, now) {
+  var back = copy(rec); delete back.rm;
+  if (!(+back.b >= 1)) back = { b: 0 };                       /* a new card (or one whose progress a reset erased): new again */
+  back.t = Math.max(now, (+rec.t || 0) + 1);
+  return back;
+}
+function doRestore() {
+  var n = removedRefs().length, now = Date.now(), ok = true;
+  allPartIds().forEach(function (p) {
+    var k = partKey(p), all = readObj(k), any = false; if (!all) return;
+    Object.keys(all).forEach(function (id) { if (id !== '_reset' && isRemoved(all[id])) { all[id] = restoreRec(all[id], now); any = true; } });
+    if (any) ok = lsSet(k, JSON.stringify(all)) && ok;
+  });
+  changed();
+  flash = !ok ? 'ההחזרה לא נשמרה במכשיר (אין מקום בדפדפן).' : n === 1 ? 'הכרטיסייה חזרה לתרגול.' : 'הכרטיסיות חזרו לתרגול.';
+  renderHome();
+  focusFirst('h1');
+}
+
 /* ---------------- practice session ---------------- */
 function newSession(mode, part, deck) {
   var sess = { mode: mode, part: part || null, full: mode === 'full' || mode === 'course', i: 0, flipped: false,
-    repeat: {}, first: {}, tally: { k: 0, p: 0, n: 0 }, order: null, pos: 0, t0: Date.now(), mine: {}, undo: null, failed: false, date: today() };
+    repeat: {}, first: {}, tally: { k: 0, p: 0, n: 0 }, order: null, pos: 0, t0: Date.now(), mine: {}, undo: null, rmUndo: null, failed: false, date: today() };
   var q = deck;
   if (mode === 'course') { sess.order = deck.map(function (r) { return { p: r.p, c: r.c }; }); q = deck.slice(0, ROUND); sess.pos = q.length; }
   sess.queue = q.map(function (r) { return { p: r.p, c: r.c }; });
@@ -780,7 +858,7 @@ function moreCourse() {
   if (!S || !S.order) return;
   var next = S.order.slice(S.pos, S.pos + ROUND);
   S.pos += next.length; S.queue = next.map(function (r) { return { p: r.p, c: r.c }; }); S.i = 0; S.flipped = false;
-  S.repeat = {}; S.first = {}; S.tally = { k: 0, p: 0, n: 0 }; S.undo = null; S.total = S.queue.length; S.t0 = Date.now(); S.mine = {};
+  S.repeat = {}; S.first = {}; S.tally = { k: 0, p: 0, n: 0 }; S.undo = null; S.rmUndo = null; S.total = S.queue.length; S.t0 = Date.now(); S.mine = {};
   if (!S.queue.length) { clearResume(deckKey(S.mode, S.part)); return renderEnd(true); }
   saveResume();
   renderCard();
@@ -803,7 +881,15 @@ function resetAfter(r) {
     return marks[p] > (+r.t0 || +r.at || 0);                 /* reset after the session began (F-005) */
   });
 }
-function allResumes() { var o = readObj(RESK) || {}, out = {}; Object.keys(o).forEach(function (k) { if (okResume(o[k]) && !resetAfter(o[k])) out[k] = o[k]; }); return out; }
+/* removed cards in a saved place (here or on another device): -> {rest: every card still to come is removed, lost: removed cards not answered yet} */
+function goneIn(r) {
+  var cache = {}, seen = {}, lost = 0;
+  function gone(x) { if (!Array.isArray(x)) return true; var s = cache[x[0]] || (cache[x[0]] = states(x[0])); return isRemoved(s[x[1]]); }
+  r.q.forEach(function (x) { if (Array.isArray(x) && gone(x) && !(x[1] in r.first) && !seen[x[1]]) { seen[x[1]] = 1; lost++; } });
+  var rest = r.q.slice(+r.i || 0).every(gone) && (!Array.isArray(r.order) || r.order.slice(+r.pos || 0).every(gone));
+  return { rest: rest, lost: lost };
+}
+function allResumes() { var o = readObj(RESK) || {}, out = {}; Object.keys(o).forEach(function (k) { if (okResume(o[k]) && !resetAfter(o[k]) && !goneIn(o[k]).rest) out[k] = o[k]; }); return out; }
 function dropResumes() {                       /* forget the places that are no longer valid */
   var o = readObj(RESK); if (!o) return;
   var all = allResumes();
@@ -844,15 +930,42 @@ function resume(key) {
   S.queue = q; S.i = i; S.repeat = isObj(r.repeat) ? r.repeat : {}; S.first = r.first; S.tally = isObj(r.tally) ? r.tally : { k: 0, p: 0, n: 0 };
   S.total = +r.total || q.length; S.t0 = +r.t0 || Date.now(); S.mine = isObj(r.mine) ? r.mine : {}; S.date = r.date || today();
   if (Array.isArray(r.order)) { S.order = r.order.map(function (x) { return Array.isArray(x) && cardRef(x[0], x[1]); }).filter(Boolean); S.pos = Math.min(+r.pos || 0, S.order.length); }
-  renderCard();
+  renderCard();                                 /* cards removed since the place was saved are skipped there (skipGone) */
 }
 function section(w, cls, title, body) {
   if (!body) return;
   var s = el('div', 'cx ' + cls); if (title) s.appendChild(el('div', 'cxt', title)); s.appendChild(html('div', 'cxb', body)); w.appendChild(s);
 }
 function hintsLeft() { return (+lsGet(HINTK) || 0) < HINT_TIMES; }
+/* removed cards (here, or on another device by sync) leave the rest of the session: the queue from the card on screen on,
+   and the rest of «כל הקורס»; a removed card not answered yet no longer counts in «N מתוך M» */
+function skipGone() {
+  if (!S) return;
+  var gone = goneCheck(), seen = {}, keep = S.queue.slice(0, S.i);
+  S.queue.slice(S.i).forEach(function (r) {
+    if (!gone(r)) { keep.push(r); return; }
+    if (!(r.c.id in S.first) && !seen[r.c.id]) { seen[r.c.id] = 1; S.total = Math.max(0, S.total - 1); }
+  });
+  S.queue = keep;
+  if (S.order) S.order = S.order.slice(0, S.pos).concat(S.order.slice(S.pos).filter(function (r) { return !gone(r); }));
+}
+/* the line under the top bar: «הכרטיסייה הוסרה. ביטול» after a removal, else «ביטול התשובה האחרונה» after an answer,
+   else an empty place of the same height (only one of them at a time: the last thing done is what «ביטול» undoes) */
+function undoSlot(w, end) {
+  if (S && S.rmUndo) {
+    var row = el('div', 'crmline'); row.id = 'cRmLine';
+    var t = el('span', 'crmt', 'הכרטיסייה הוסרה.'); t.setAttribute('role', 'status'); row.appendChild(t);
+    var b = btn('bbtn crmb', 'ביטול', unremove); b.id = 'cRmUndo'; b.setAttribute('aria-label', 'ביטול: להחזיר את הכרטיסייה שהוסרה');
+    row.appendChild(b); w.appendChild(row); return;
+  }
+  if (S && S.undo) { var u = btn('bbtn cundo', 'ביטול התשובה האחרונה', undo); u.id = 'cUndo'; w.appendChild(u); return; }
+  if (!end) { var ph = el('div', 'cundo-ph'); ph.setAttribute('aria-hidden', 'true'); w.appendChild(ph); }   /* same height: no jump after the first answer (C-013) */
+}
 function renderCard(msg) {
+  skipGone();
+  if (S.i >= S.queue.length) { saveResume(); return renderEnd(true); }
   var cur = S.queue[S.i], c = cur.c; ++viewSeq;
+  S.rmLock = Date.now() + RM_LOCK_MS;           /* a second fast tap does not remove the next card too */
   var w = page('session', null, function (w) {
     w.classList.add('csess');
     var top = el('div', 'ctop');
@@ -867,12 +980,15 @@ function renderCard(msg) {
     var fill = el('i'); fill.style.width = (S.total ? Math.round(100 * done / S.total) : 0) + '%'; bar.appendChild(fill); prog.appendChild(bar);
     top.appendChild(prog); top.appendChild(stop);
     w.appendChild(top);
-    if (S.undo) { var u = btn('bbtn cundo', 'ביטול התשובה האחרונה', undo); u.id = 'cUndo'; w.appendChild(u); }
-    else { var ph = el('div', 'cundo-ph'); ph.setAttribute('aria-hidden', 'true'); w.appendChild(ph); }   /* same height: no jump after the first answer (C-013) */
+    undoSlot(w, false);
     if (msg) { var m = el('p', 'cerr', msg); m.setAttribute('role', 'alert'); w.appendChild(m); }
     var card = el('div', 'ccard'); card.id = 'cCard';
     var meta = el('div', 'cmeta'); meta.appendChild(el('span', null, partLabel(cur.p) + (c.segTitle ? ' · ' + c.segTitle : '')));
     if (TYPE_CHIP[c.type]) meta.appendChild(el('span', 'cchip', TYPE_CHIP[c.type]));
+    /* at the top of the card, far from «להציג תשובה» and the answer buttons; the same place on both sides; no shortcut key */
+    var rm = btn('crm', 'להסיר את הכרטיסייה', function (e) { e.stopPropagation(); removeCur(); });
+    rm.id = 'cRemove'; rm.setAttribute('aria-label', 'להסיר את הכרטיסייה, כדי שלא תחזור יותר');
+    meta.appendChild(rm);
     card.appendChild(meta);
     card.appendChild(html('div', 'cq', c.q));
     var flip = btn('cflip', 'להציג תשובה', function (e) { e.stopPropagation(); doFlip(e.detail !== 0); }); flip.id = 'cFlip';   /* detail 0 = Enter/Space */
@@ -939,6 +1055,7 @@ function record(p, id, g, o) {
   o = o || {};
   var k = partKey(p), raw = lsGet(k), all = raw == null ? {} : readObj(k);
   if (!all) { if (ctx && ctx.repair) ctx.repair(k); return { err: 'corrupt' }; }     /* never overwrite an unreadable part (R-005) */
+  if (isRemoved(all[id])) return { err: 'removed' };                                /* a removed card is never answered back in */
   var prevRaw = isObj(all[id]) ? copy(all[id]) : null, prev = validState(prevRaw);
   var s = schedule(prev, g, { today: today(), full: !!o.full, repeat: !!o.repeat });
   all[id] = s;
@@ -951,11 +1068,14 @@ function record(p, id, g, o) {
 function grade(g) {
   if (!S || V.name !== 'session' || !S.flipped) return;
   var cur = S.queue[S.i], id = cur.c.id, wasRepeat = !!S.repeat[id];
+  var raw0 = states(cur.p)[id];
+  if (isRemoved(raw0)) { S.flipped = false; S.lockUntil = Date.now() + FLIP_LOCK_MS; renderCard(); return; }   /* removed on another device meanwhile: never answered back */
   /* answered elsewhere after this session started (another device or tab, R-001): keep the box, only due changes */
-  var now = validState(states(cur.p)[id]);
+  var now = validState(raw0);
   var elsewhere = !!now && (+now.t || 0) > S.t0 && S.mine[id] !== +now.t;
   var snap = { queue: S.queue.slice(), i: S.i, repeat: copy(S.repeat), first: copy(S.first), tally: copy(S.tally) };
   var res = record(cur.p, id, g, { full: S.full || elsewhere, repeat: wasRepeat, mode: S.mode });
+  if (res.err === 'removed') { S.flipped = false; renderCard(); return; }
   if (res.err) {
     S.failed = true;
     renderCard(res.err === 'quota' ? 'התשובה לא נשמרה: אין מקום בדפדפן. סוגרים לשוניות אחרות ומנסים שוב.'
@@ -964,7 +1084,7 @@ function grade(g) {
     return;
   }
   S.mine[id] = res.s.t;
-  S.undo = { p: cur.p, id: id, prev: res.prev, bumped: res.bumped, snap: snap };
+  S.undo = { p: cur.p, id: id, prev: res.prev, bumped: res.bumped, snap: snap }; S.rmUndo = null;   /* an answer ends «הכרטיסייה הוסרה. ביטול» */
   lsSet(HINTK, String((+lsGet(HINTK) || 0) + 1));
   if (!(id in S.first)) { S.first[id] = g; S.tally[g]++; }
   if (g === 'n') {
@@ -984,6 +1104,7 @@ function undo() {
   var cur = all[u.id], t = Math.max(Date.now(), (isObj(cur) ? +cur.t || 0 : 0) + 1);
   var back = u.prev ? copy(u.prev) : { b: 0 };
   back.t = Math.max(t, (+back.t || 0) + 1);
+  if (isRemoved(cur)) back.rm = 1;              /* removed on another device since the answer: it stays removed */
   all[u.id] = back;
   if (!lsSet(k, JSON.stringify(all))) { renderCard('הביטול לא נשמר: אין מקום בדפדפן.'); return; }
   if (u.bumped) bumpDay(-1, u.p);
@@ -993,18 +1114,60 @@ function undo() {
   saveResume();
   renderCard();
 }
+/* «להסיר את הכרטיסייה»: one tap, no question. The card's record gets rm:1 and a fresh t (box, due, ok, bad stay in it),
+   every copy of it leaves the rest of the session, the next card comes. «ביטול» (unremove) puts everything back. */
+function removeCur() {
+  if (!S || V.name !== 'session' || (S.rmLock && Date.now() < S.rmLock)) return;
+  var cur = S.queue[S.i]; if (!cur) return;
+  var id = cur.c.id, k = partKey(cur.p), raw = lsGet(k), all = raw == null ? {} : readObj(k), was = S.flipped;
+  if (!all) {
+    if (ctx && ctx.repair) ctx.repair(k);
+    renderCard('הכרטיסייה לא הוסרה: הנתונים של החלק הזה במכשיר פגומים. מתחברים לאינטרנט ומנסים שוב.'); if (was) doFlip(false); return;
+  }
+  var prev = isObj(all[id]) ? copy(all[id]) : null;
+  var rec = prev ? copy(prev) : {};
+  rec.rm = 1; rec.t = Math.max(Date.now(), (prev ? +prev.t || 0 : 0) + 1);
+  all[id] = rec;
+  if (!lsSet(k, JSON.stringify(all))) { renderCard('הכרטיסייה לא הוסרה: אין מקום בדפדפן. סוגרים לשוניות אחרות ומנסים שוב.'); if (was) doFlip(false); return; }
+  changed();
+  S.rmUndo = { p: cur.p, id: id, prev: prev, snap: { queue: S.queue.slice(), i: S.i, repeat: copy(S.repeat), first: copy(S.first), tally: copy(S.tally),
+    total: S.total, order: S.order ? S.order.slice() : null, pos: S.pos, undo: S.undo, flipped: was } };
+  S.undo = null;                                /* only the last thing done can be undone: now that is the removal */
+  S.flipped = false;
+  skipGone();
+  saveResume();
+  renderCard();                                 /* the next card (focus on its «להציג תשובה»), or the end screen */
+}
+function unremove() {
+  var u = S && S.rmUndo; if (!u) return;
+  var k = partKey(u.p), raw = lsGet(k), all = raw == null ? {} : readObj(k); if (!all) return;
+  var cur = all[u.id], t = Math.max(Date.now(), (isObj(cur) ? +cur.t || 0 : 0) + 1);
+  var back = u.prev ? copy(u.prev) : { b: 0 };
+  delete back.rm; back.t = Math.max(t, (+back.t || 0) + 1);
+  all[u.id] = back;
+  if (!lsSet(k, JSON.stringify(all))) { renderCard('הביטול לא נשמר: אין מקום בדפדפן.'); return; }
+  changed();
+  var sn = u.snap;
+  S.queue = sn.queue; S.i = sn.i; S.repeat = sn.repeat; S.first = sn.first; S.tally = sn.tally; S.total = sn.total;
+  S.order = sn.order; S.pos = sn.pos; S.undo = sn.undo; S.rmUndo = null;
+  S.mine[u.id] = back.t;                        /* not «answered elsewhere» (R-001) */
+  saveResume();
+  renderCard();
+  if (sn.flipped) doFlip(false);
+}
 function renderEnd(done) {
   page('end', null, function (w) {
     var t = S ? S.tally : { k: 0, p: 0, n: 0 }, answered = t.k + t.p + t.n;
     w.classList.add('cend'); w.id = 'cEnd';
     if (S && !S.queue.length) {
       headline(w, 'אין כאן כרטיסיות כרגע');
+      undoSlot(w, true);                        /* the last card of the session was removed: «ביטול» brings it back */
       note(w, S.mode === 'mistakes' ? 'אין כרגע כרטיסיות שטעית בהן.'
         : S.mode === 'part' ? 'אין בחלק הזה כרטיסיות לחזרה היום. אפשר לעבור על כל הכרטיסיות של החלק.'
         : 'אין כרגע כרטיסיות לתרגול.', 'clead');
     } else {
       headline(w, done ? 'כל הכבוד, סיימת!' : 'עצרת כאן');
-      if (S && S.undo) { var u = btn('bbtn cundo', 'ביטול התשובה האחרונה', undo); u.id = 'cUndo'; w.appendChild(u); }
+      undoSlot(w, true);
       if (!answered) note(w, 'לא ענית על אף כרטיסייה.', 'clead');
       else {
         note(w, 'ענית על ' + nCards(answered) + ':', 'clead');
@@ -1097,6 +1260,11 @@ function remoteChanged(keys) {
   dropResumes();                                /* a reset from the other device ends the places it erased (C-004) */
   renderEntry();
   if (!root || root.hidden) return;
+  if (V.name === 'session' && S && S.queue[S.i]) {   /* the card on screen was removed on another device: the next one comes */
+    var cur = S.queue[S.i];
+    if (isRemoved(states(cur.p)[cur.c.id])) { S.flipped = false; S.lockUntil = Date.now() + FLIP_LOCK_MS; renderCard(); }
+    return;
+  }
   if (V.name === 'home') renderHome(true);      /* a session is never interrupted; its next card reads the new data */
   else if (V.name === 'parts') renderParts(true);
   else if (V.name === 'part') renderPart(V.part, true);
@@ -1153,10 +1321,11 @@ window.SITE_CARDS = {
     today: today, addDays: addDays, schedule: schedule,
     merge: { cards: mergeCards, settings: mergeLatest, day: mergeDay },
     refresh: function () { return refresh(true); },
-    ready: ready, counts: counts,
+    ready: ready, counts: counts, removed: function () { return removedRefs().map(function (r) { return r.c.id; }); },
     todayIds: function () { return todayDeck().map(function (r) { return r.c.id; }); },
     deckIds: function (mode, part) { return deckFor(mode, part).map(function (r) { return r.c.id; }); },
-    session: function () { return S ? { mode: S.mode, i: S.i, flipped: S.flipped, ids: S.queue.map(function (r) { return r.c.id; }), first: S.first, tally: S.tally, undo: !!S.undo, total: S.total } : null; },
+    session: function () { return S ? { mode: S.mode, i: S.i, flipped: S.flipped, ids: S.queue.map(function (r) { return r.c.id; }), first: S.first, tally: S.tally, undo: !!S.undo,
+      rmUndo: !!S.rmUndo, total: S.total, order: S.order ? S.order.map(function (r) { return r.c.id; }) : null, pos: S.pos } : null; },
     view: function () { return V.name; },
     answer: function (id, g, o) {             /* the same write path as the buttons, for one card id */
       var r = null;
